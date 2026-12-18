@@ -2,6 +2,8 @@
 
 Abre `dist\EnvioFTP.exe` en Windows. En **Ajustes → Conexiones**, añade los servidores que vayas a utilizar. Cada panel permite elegir un perfil y abrir carpetas con doble clic, con la flecha para subir o escribiendo la ruta y pulsando Intro.
 
+Pulsa **Actualizar vista** en la barra superior para recargar las carpetas abiertas. Si usas un intermediario, se recarga el origen.
+
 Puedes arrastrar uno o varios archivos desde **Origen** hasta la lista de **Destino**. Suéltalos sobre una subcarpeta para enviar allí, o en el fondo de la lista para usar la carpeta abierta. Para enviar a la carpeta abierta también puedes pulsar **Enviar seleccionados**. La confirmación muestra la ruta antes de iniciar el envío.
 
 Los paneles **Origen** y **Destino** cuentan con **Nueva carpeta…**, **Renombrar carpeta…** y **Eliminar…**. Para renombrar, selecciona una carpeta. Para borrar, selecciona los archivos o carpetas vacías y confirma el servidor y la ruta. Los permisos dependen del servidor FTP.

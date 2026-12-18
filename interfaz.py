@@ -203,6 +203,8 @@ class App(tk.Tk):
         self.btn_ajustes.pack(side="left", padx=(0, 6))
         self.btn_todo = ttk.Button(top, text="Seleccionar todos los archivos", command=self.sel_todo)
         self.btn_todo.pack(side="left")
+        self.btn_actualizar = ttk.Button(top, text="Actualizar vista", command=self.actualizar_vista)
+        self.btn_actualizar.pack(side="left", padx=6)
         self.btn_cancel = ttk.Button(top, text="■ Cancelar", command=self.cancelar, state="disabled")
         self.btn_cancel.pack(side="right")
         self.btn_enviar = ttk.Button(top, text="▶ Enviar seleccionados", command=self.enviar_click)
@@ -247,14 +249,16 @@ class App(tk.Tk):
 
     def _refrescar_botones(self):
         libre = not self.trabajando and self.cargando == 0
+        navegables = {lado: self._perfil_navegable(lado) for lado in LADOS}
         for lado in LADOS:
             remoto = lado == "destino" and self._en_relevo()
             self.selectores[lado].configure(state="readonly" if libre and self.ids and not remoto else "disabled")
             for control in self.nav_controles[lado]:
-                control.configure(state="normal" if libre and self._perfil(lado) and not remoto else "disabled")
+                control.configure(state="normal" if libre and navegables[lado] else "disabled")
             self._refrescar_gestion(lado)
         self.btn_ajustes.configure(state="normal" if libre else "disabled")
         self.btn_todo.configure(state="normal" if libre and self.cargado["origen"] else "disabled")
+        self.btn_actualizar.configure(state="normal" if libre and any(navegables.values()) else "disabled")
         self.btn_enviar.configure(state="normal" if self._puede_enviar() else "disabled")
         self.btn_cancel.configure(state="normal" if self.trabajando else "disabled")
 
@@ -366,10 +370,20 @@ class App(tk.Tk):
         self.uiq.put(("gestion", lado, ruta, abrir, errores))
 
     # ---- navegación
-    def navegar(self, lado, ruta, alt=None):
+    def _perfil_navegable(self, lado):
         if lado == "destino" and self._en_relevo():
+            return None
+        return self._perfil(lado)
+
+    def actualizar_vista(self):
+        if self.trabajando or self.cargando:
             return
-        perfil = self._perfil(lado)
+        for lado in LADOS:
+            if self._perfil_navegable(lado):
+                self.navegar(lado, self.ruta[lado])
+
+    def navegar(self, lado, ruta, alt=None):
+        perfil = self._perfil_navegable(lado)
         if self.trabajando or perfil is None:
             return
         ruta = (ruta or "/").strip() or "/"
@@ -411,6 +425,7 @@ class App(tk.Tk):
 
     def _llenar(self, lado, ruta, dirs, files):
         tree = self.trees[lado]
+        seleccion = tree.selection() if ruta == self.ruta[lado] else ()
         tree.delete(*tree.get_children())
         self.ruta[lado] = ruta
         self.cargado[lado] = True
@@ -422,6 +437,8 @@ class App(tk.Tk):
         for n, s in files:
             tree.insert("", "end", iid="f:" + n, values=("      " + n, fmt_size(s), ""),
                         tags=("gris",) if lado == "destino" else ())
+        if seleccion:
+            tree.selection_set([iid for iid in seleccion if tree.exists(iid)])
         if lado == "origen":
             self.sizes = {n: s for n, s in files}
         self._log_ui(f"[{datetime.now():%H:%M:%S}] {lado.capitalize()}: {ruta} "

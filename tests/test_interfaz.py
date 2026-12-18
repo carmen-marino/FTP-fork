@@ -1,6 +1,6 @@
 from ftplib import error_perm
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 from configuracion import configuracion_vacia
 from interfaz import App
@@ -150,6 +150,25 @@ class PanelesTests(unittest.TestCase):
         abrir.assert_called_once_with("origen")
         self.assertEqual(self.app.vars["destino"].get(), "remota")
         self.assertTrue(self.app.selectores["destino"].instate(["disabled"]))
+
+    def test_actualizar_vista_recarga_las_carpetas_abiertas(self):
+        self.app._refrescar_botones()
+        with patch.object(self.app, "navegar") as navegar:
+            self.app.btn_actualizar.invoke()
+        self.assertEqual(navegar.call_args_list, [call("origen", "/origen"), call("destino", "/destino")])
+
+    def test_actualizar_vista_en_relevo_recarga_el_origen(self):
+        self.app.cfg["relevo"]["activo"] = True
+        self.app._refrescar_botones()
+        with patch.object(self.app, "navegar") as navegar:
+            self.app.btn_actualizar.invoke()
+        navegar.assert_called_once_with("origen", "/origen")
+
+    def test_actualizar_conserva_los_archivos_seleccionados_que_siguen_en_la_carpeta(self):
+        self.origen.selection_set("f:a.txt", "f:b.txt")
+        self.app._llenar("origen", "/origen", ["carpeta"], [("a.txt", 3), ("nuevo.txt", 6)])
+        self.assertEqual(self.origen.selection(), ("f:a.txt",))
+        self.assertTrue(self.origen.exists("f:nuevo.txt"))
 
 
 if __name__ == "__main__":
