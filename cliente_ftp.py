@@ -1,3 +1,5 @@
+"""Abre sesiones FTP/FTPS y unifica los formatos de listado de carpetas."""
+
 import ftplib
 import posixpath
 import re
@@ -9,6 +11,7 @@ def padre(ruta):
 
 
 def conectar(cfg, ruta=None, timeout=120):
+    """Devuelve una sesión autenticada, en la carpeta solicitada y en modo binario."""
     ftp = ftplib.FTP_TLS() if cfg.get("tls") else ftplib.FTP()
     ftp.encoding = "utf-8"
     try:
@@ -16,6 +19,7 @@ def conectar(cfg, ruta=None, timeout=120):
         ftp.login(cfg["user"], cfg.get("password", ""))
         if cfg.get("tls"):
             ftp.prot_p()
+        # Configura el mantenimiento de la conexión cuando el sistema lo permite.
         try:
             ftp.sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
             if hasattr(ftp.sock, "ioctl"):
@@ -31,6 +35,7 @@ def conectar(cfg, ruta=None, timeout=120):
 
 
 def cerrar(ftp):
+    """Intenta cerrar la sesión aunque el servidor haya dejado de responder."""
     if ftp is None:
         return
     try:
@@ -80,6 +85,7 @@ _LIST_WINDOWS = re.compile(r"^\d{2}-\d{2}-\d{2,4}\s+\d{1,2}:\d{2}(?:AM|PM)?\s+(<
 
 
 def _listar_clasico(ftp):
+    """Lee listados LIST de estilo Windows y Unix, con NLST como respaldo."""
     lineas = []
     try:
         ftp.retrlines("LIST", lineas.append)
@@ -108,6 +114,7 @@ def _listar_clasico(ftp):
             continue
         entradas.append((nombre, hechos))
     if formato_desconocido:
+        # Recupera los nombres de las líneas cuyo formato no se pudo interpretar.
         conocidos = {nombre for nombre, _ in entradas}
         try:
             entradas.extend((nombre, hechos) for nombre, hechos in _listar_nombres(ftp) if nombre not in conocidos)
@@ -122,6 +129,7 @@ def _listar_nombres(ftp):
 
 
 def _es_carpeta(ftp, nombre):
+    # Prueba a entrar en una entrada sin tipo y restaura la ruta de partida.
     base = ftp.pwd()
     try:
         ftp.cwd(nombre)
@@ -132,6 +140,7 @@ def _es_carpeta(ftp, nombre):
 
 
 def existe(ftp, nombre):
+    """Comprueba si SIZE acepta el archivo. Un rechazo FTP se interpreta como ausencia."""
     try:
         ftp.size(nombre)
         return True

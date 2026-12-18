@@ -1,3 +1,5 @@
+"""Carga, migra y guarda los perfiles y las preferencias de la aplicación."""
+
 import json
 import os
 import sys
@@ -6,6 +8,7 @@ from pathlib import Path
 from uuid import uuid4
 
 LADOS = ("origen", "destino")
+# El JSON antiguo se busca junto al programa. Los ajustes actuales son por usuario.
 APP_DIR = Path(sys.executable if getattr(sys, "frozen", False) else __file__).resolve().parent
 DATA_DIR = Path(os.environ.get("LOCALAPPDATA") or Path.home() / ".config") / "EnvioFTP"
 LOG_PATH = DATA_DIR / "envio_ftp.log"
@@ -30,6 +33,7 @@ def _leer(ruta):
 
 
 def _guardar(ruta, datos):
+    # Sustituye el JSON al terminar de escribirlo para evitar lecturas parciales.
     ruta.parent.mkdir(parents=True, exist_ok=True)
     temporal = ruta.with_name(f"{ruta.name}.{uuid4().hex}.tmp")
     try:
@@ -83,6 +87,8 @@ def guardar_rutas(rutas):
 
 
 class Configuracion:
+    """Guarda metadatos en JSON y contraseñas en el almacén de Windows."""
+
     def __init__(self, carpeta=DATA_DIR, carpeta_anterior=APP_DIR, credenciales=None):
         self.ruta = carpeta / "config.json"
         self.ruta_anterior = carpeta_anterior / "config.json"
@@ -100,6 +106,7 @@ class Configuracion:
         return [*datos["conexiones"].values(), datos["smtp"]]
 
     def cargar(self):
+        """Lee la configuración actual o importa el formato antiguo en la primera apertura."""
         if self.ruta.exists():
             datos = _leer(self.ruta)
             datos.setdefault("relevo", configuracion_vacia()["relevo"])
@@ -114,6 +121,7 @@ class Configuracion:
         if not self.ruta_anterior.is_file():
             return datos
         anterior = _leer(self.ruta_anterior)
+        # El formato anterior tenía un único origen y un único destino.
         for lado in LADOS:
             if lado in anterior:
                 datos["conexiones"][lado] = {**anterior[lado], "nombre": lado.capitalize()}
@@ -149,6 +157,7 @@ class Configuracion:
         copia = deepcopy(datos)
         nuevas, conservadas = set(), set()
         try:
+            # El JSON solo recibe referencias a las contraseñas.
             for perfil in self._perfiles(copia):
                 clave = perfil.pop("password", "")
                 referencia = perfil.pop("credencial", None)
@@ -163,10 +172,12 @@ class Configuracion:
                 conservadas.add(referencia)
             _guardar(self.ruta, copia)
         except Exception:
+            # Si falla el guardado, conserva las credenciales de la versión anterior.
             self._borrar(nuevas)
             raise
         for original, guardado in zip(self._perfiles(datos), self._perfiles(copia)):
             original.pop("credencial", None)
             if "credencial" in guardado:
                 original["credencial"] = guardado["credencial"]
+        # Retira las referencias antiguas después de sustituir el JSON.
         self._borrar(anteriores - conservadas)

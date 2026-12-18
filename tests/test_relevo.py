@@ -1,3 +1,5 @@
+"""Comprueba la validación de rutas y el estado de una entrega pendiente."""
+
 import threading
 import unittest
 from unittest.mock import patch

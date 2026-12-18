@@ -1,3 +1,5 @@
+"""Comprueba las acciones de los paneles con conexiones FTP simuladas."""
+
 from ftplib import error_perm
 import unittest
 from unittest.mock import Mock, call, patch

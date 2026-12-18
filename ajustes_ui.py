@@ -1,3 +1,5 @@
+"""Formularios de conexión, correo, transferencias e intermediario."""
+
 import queue
 import threading
 import tkinter as tk
@@ -12,6 +14,7 @@ from relevo import ruta_relativa
 
 
 def _campos(panel, datos, definiciones):
+    """Crea los controles a partir de sus etiquetas, valores y opciones."""
     variables = {}
     panel.columnconfigure(1, weight=1)
     for fila, (campo, etiqueta, opciones) in enumerate(definiciones):
@@ -39,6 +42,7 @@ def _valores(variables):
 
 
 def _probar(ventana, boton, estado, funcion):
+    # La prueba de red se ejecuta en otro hilo. Tkinter consulta el resultado por su cola.
     resultado = queue.Queue()
     reloj = ventana
     while reloj.master is not None:
@@ -68,6 +72,8 @@ def _probar(ventana, boton, estado, funcion):
 
 
 class EditorConexion(tk.Toplevel):
+    """Edita los datos de un perfil y permite probar su conexión FTP."""
+
     def __init__(self, parent, datos, nombres_ocupados):
         super().__init__(parent)
         self.title("Editar conexión" if datos else "Nueva conexión")
@@ -129,6 +135,8 @@ class EditorConexion(tk.Toplevel):
 
 
 class Ajustes(tk.Toplevel):
+    """Mantiene una copia editable hasta que el usuario guarda los cambios."""
+
     def __init__(self, parent, datos, almacen):
         super().__init__(parent)
         self.title("Ajustes de Envío FTP")
@@ -184,6 +192,7 @@ class Ajustes(tk.Toplevel):
             self.lista.insert("", "end", iid=clave, values=(perfil["nombre"], perfil["host"]))
         if seleccionado:
             self.lista.selection_set(seleccionado)
+        # Conserva el perfil de la cola por su ID aunque cambie su nombre visible.
         seleccionado = self.relevo_ids.get(self.relevo_nombre.get())
         perfiles = self.datos["conexiones"]
         self.relevo_ids = {perfil["nombre"]: clave for clave, perfil in perfiles.items()}
@@ -231,6 +240,7 @@ class Ajustes(tk.Toplevel):
         datos = {**self.datos["smtp"], **_valores(self.smtp_vars)}
         datos["to"] = [correo.strip() for correo in datos["to"].split(",") if correo.strip()]
         if prueba:
+            # El botón de prueba valida el SMTP aunque el aviso automático esté desactivado.
             datos["activo"] = True
         return validar_smtp(datos)
 

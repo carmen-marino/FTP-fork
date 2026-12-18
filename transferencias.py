@@ -1,3 +1,5 @@
+"""Copia archivos entre servidores FTP y reúne los resultados de cada lote."""
+
 import ftplib
 import getpass
 import queue
@@ -34,7 +36,7 @@ class YaExiste(Exception):
 
 
 class Pipe:
-    """Tubería: el hilo de descarga escribe, la subida lee. Sin pasar por disco."""
+    """Pasa bloques entre la descarga y la subida con una cola de tamaño limitado."""
 
     def __init__(self, cancel, maxchunks=16):
         self.q = queue.Queue(maxchunks)
@@ -57,7 +59,8 @@ class Pipe:
 
     def finish(self, error=None):
         try:
-            self._put(error)  # None = fin correcto
+            # None marca el final de los datos. Una excepción se propaga a la subida.
+            self._put(error)
         except InterruptedError:
             pass
 
@@ -81,6 +84,8 @@ class Pipe:
 
 
 class Transferencia:
+    """Ejecuta un lote y publica el progreso y el resumen para la interfaz."""
+
     def __init__(self, cfg, src_dir, dst_dir, cancel, publicar, log):
         self.cfg = cfg
         self.src_dir = src_dir
@@ -97,6 +102,7 @@ class Transferencia:
         self.prog["done"] += len(bloque)
 
     def ejecutar(self, items):
+        """Envía los archivos en orden y reúne un resultado por archivo."""
         src_dir, dst_dir = self.src_dir, self.dst_dir
         inicio = datetime.now()
         resultados = []
@@ -132,6 +138,7 @@ class Transferencia:
             self.hecho_previo += tam
 
         fin = datetime.now()
+        # El cuadro de diálogo y el correo se preparan a partir de estos resultados.
         ok = [r for r in resultados if r[2] == "OK"]
         err = [r for r in resultados if r[2] == "ERROR"]
         canc = [r for r in resultados if r[2] == "CANCELADO"]
@@ -179,6 +186,7 @@ class Transferencia:
         self.publicar(("fin", resumen + extra))
 
     def transferir(self, nombre, size):
+        """Elige la ruta directa o la ruta por intermediario para un archivo."""
         cfg = self.cfg
         final = nombre + cfg.get("extension", ".mxf")
         relevo = cfg.get("relevo") or {}
@@ -187,6 +195,7 @@ class Transferencia:
         return self._copiar(cfg["origen"], self.src_dir, nombre, cfg["destino"], self.dst_dir, final, size)
 
     def _por_intermediario(self, relevo, nombre, final, size):
+        # Copia primero los datos. La solicitud se publica cuando ya están en la cola.
         id_envio = uuid4().hex
         cola = relevo["conexion"]
         self.etapa = "Origen → intermediario"
@@ -210,6 +219,8 @@ class Transferencia:
             raise RuntimeError(resultado.get("detalle") or "El intermediario no confirmó la entrega.")
 
     def _copiar(self, origen, ruta_origen, nombre, destino, ruta_destino, final, size, verificar_origen=False):
+        """Copia un tramo y publica el nombre final después de comprobar el tamaño."""
+        # Asocia el parcial con los datos del origen y el nombre de destino.
         identidad = (
             origen["host"].lower(), int(origen["port"]), origen["user"], origen.get("tls", False),
             ruta_origen, nombre, size, final,
@@ -232,7 +243,7 @@ class Transferencia:
                 if existe(dst, final):
                     raise YaExiste(f"{final} ya existe en el destino (no se sobrescribe)")
 
-                # ¿hay una parte ya subida? -> reanudar
+                # El tamaño del parcial indica desde qué byte continuar.
                 try:
                     offset = dst.size(tmp)
                 except ftplib.error_perm:
@@ -247,6 +258,7 @@ class Transferencia:
                 if offset is None or offset < size:
                     pipe = Pipe(self.cancel)
 
+                    # Descarga y subida avanzan a la vez con la cola como búfer.
                     def bajar(src=src, pipe=pipe, offset=offset):
                         try:
                             src.retrbinary("RETR " + nombre, pipe.write, blocksize=BLOCK,
@@ -261,6 +273,7 @@ class Transferencia:
                         dst.storbinary("STOR " + tmp, pipe, blocksize=BLOCK,
                                        callback=self.avance, rest=offset or None)
                     finally:
+                        # Desbloquea la escritura en la cola si se interrumpe la subida.
                         pipe.abort.set()
                         th.join(timeout=30)
 

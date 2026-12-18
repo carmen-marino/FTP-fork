@@ -1,3 +1,5 @@
+"""Ventana principal, navegación de los paneles y manejo de eventos de Tkinter."""
+
 import posixpath
 import queue
 import threading
@@ -13,6 +15,8 @@ from transferencias import Transferencia, fmt_dur, fmt_size
 
 
 class App(tk.Tk):
+    """Coordina acciones del usuario y muestra resultados de los hilos de trabajo."""
+
     def __init__(self, cfg, almacen):
         super().__init__()
         self.cfg = cfg
@@ -26,6 +30,7 @@ class App(tk.Tk):
         self.gestionando = False
         self.cerrar_al_terminar = False
         self.cargando = 0
+        # Los hilos de FTP y transferencia dejan sus mensajes en esta cola.
         self.uiq = queue.Queue()
         self.sizes = {}
         self.transferencia = None
@@ -62,12 +67,14 @@ class App(tk.Tk):
         return self.cfg.get("relevo", {}).get("activo", False)
 
     def _cargar_perfiles(self, anteriores=None):
+        """Actualiza los selectores y abre las carpetas de los perfiles que cambiaron."""
         perfiles = self.cfg["conexiones"]
         self.ids = list(perfiles)
         nombres = [f"{perfil['nombre']} ({perfil['host']}:{perfil['port']})" for perfil in perfiles.values()]
         for lado in LADOS:
             selector = self.selectores[lado]
             if lado == "destino" and self._en_relevo():
+                # En modo intermediario el panel muestra la ruta de entrega configurada.
                 relevo = self.cfg["relevo"]
                 selector.configure(values=())
                 selector.set(f"{relevo['destino']} (vía intermediario)")
@@ -102,6 +109,7 @@ class App(tk.Tk):
         tree = self.trees[lado]
         tree.delete(*tree.get_children())
         inicial = (perfil or {}).get("ruta") or "/"
+        # Prueba la última carpeta visitada y conserva la inicial como alternativa.
         clave = self.cfg["seleccion"].get(lado)
         self.ruta[lado] = self.rutas_guardadas.get(lado, {}).get(clave) or inicial
         self.vars[lado].set(self.ruta[lado])
@@ -248,6 +256,7 @@ class App(tk.Tk):
         self.txt.configure(state="disabled")
 
     def _refrescar_botones(self):
+        # La carga y la transferencia bloquean temporalmente las acciones de los paneles.
         libre = not self.trabajando and self.cargando == 0
         navegables = {lado: self._perfil_navegable(lado) for lado in LADOS}
         for lado in LADOS:
@@ -333,11 +342,13 @@ class App(tk.Tk):
         threading.Thread(target=self._gestion_worker, args=args, daemon=True).start()
 
     def _gestion_worker(self, lado, perfil, ruta, accion, filas, nombre):
+        """Abre la carpeta remota y envía a la interfaz el resultado de la operación."""
         ftp = None
         errores = []
         abrir = ruta
         try:
             ftp = conectar(perfil, ruta, timeout=30)
+            # Comprueba la carpeta actual antes de modificar entradas remotas.
             if ftp.pwd() != ruta:
                 raise ValueError("El servidor abrió una carpeta distinta de la seleccionada.")
             if accion == "crear":
@@ -392,6 +403,7 @@ class App(tk.Tk):
         threading.Thread(target=self._nav_worker, args=(lado, perfil, ruta, alt), daemon=True).start()
 
     def _nav_worker(self, lado, perfil, ruta, alt):
+        """Obtiene el listado en segundo plano y publica la ruta real del servidor."""
         ftp = None
         try:
             try:
@@ -425,6 +437,7 @@ class App(tk.Tk):
 
     def _llenar(self, lado, ruta, dirs, files):
         tree = self.trees[lado]
+        # Al recargar la misma carpeta, recupera la selección que siga disponible.
         seleccion = tree.selection() if ruta == self.ruta[lado] else ()
         tree.delete(*tree.get_children())
         self.ruta[lado] = ruta
@@ -476,6 +489,7 @@ class App(tk.Tk):
             return self._limpiar_arrastre()
         if not self.archivos_arrastrados:
             x, y, fila, seleccion = self.inicio_arrastre
+            # Un desplazamiento corto sigue comportándose como un clic.
             if max(abs(evento.x_root - x), abs(evento.y_root - y)) < 6:
                 return
             filas = seleccion or evento.widget.selection()
@@ -489,6 +503,7 @@ class App(tk.Tk):
         return "break"
 
     def _destino_arrastre(self, evento):
+        """Devuelve la ruta de la subcarpeta señalada o de la carpeta abierta."""
         destino = self.trees["destino"]
         if self.winfo_containing(evento.x_root, evento.y_root) is not destino:
             return None, ""
@@ -536,6 +551,7 @@ class App(tk.Tk):
 
     # ---- bucle de refresco de la interfaz
     def tick(self):
+        """Procesa los mensajes y actualiza los widgets desde el hilo de Tkinter."""
         try:
             while True:
                 m = self.uiq.get_nowait()
@@ -636,6 +652,7 @@ class App(tk.Tk):
         self.last_t, self.last_done, self.vel = time.time(), 0, 0.0
         self._refrescar_botones()
         cfg = {**self.cfg, "origen": origen, "destino": destino, "relevo": relevo}
+        # El hilo trabaja con los perfiles y las rutas que el usuario confirmó.
         self.transferencia = Transferencia(cfg, src_dir, dst_dir, self.cancel, self.uiq.put, self.log)
         threading.Thread(target=self.transferencia.ejecutar, args=(items,), daemon=True).start()
 
@@ -647,6 +664,7 @@ class App(tk.Tk):
             self.log("Cancelando…")
 
     def al_cerrar(self):
+        # Las operaciones remotas en curso notifican cuándo se puede cerrar la ventana.
         if self.gestionando:
             self.cerrar_al_terminar = True
             return

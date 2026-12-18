@@ -27,6 +27,7 @@ def _borrar(ftp, nombre):
 
 
 def _finalizar(ftp, id_envio, resultado):
+    # Mantiene los datos de las entregas fallidas y retira los de las completadas o canceladas.
     if resultado.get("estado") in ("ok", "cancelado"):
         _borrar(ftp, artefacto(id_envio, "datos"))
     _borrar(ftp, artefacto(id_envio, "cancelar.json"))
@@ -39,6 +40,7 @@ def _solicitada_cancelacion(perfil, id_envio):
 
 
 def _ruta_real(perfil, relativa):
+    """Resuelve la subcarpeta y comprueba su ruta contra la raíz del perfil."""
     with abrir_cola(perfil) as ftp:
         base = ftp.pwd().rstrip("/") or "/"
         if relativa:
@@ -50,6 +52,7 @@ def _ruta_real(perfil, relativa):
 
 
 def _entregar(perfil, id_envio, solicitud, destinos, intentos, log):
+    # El nombre recibido se resuelve en la lista de destinos permitidos del intermediario.
     destino = destinos.get(solicitud["destino"])
     if destino is None:
         raise ValueError("El destino solicitado no está habilitado en el intermediario.")
@@ -65,6 +68,7 @@ def _entregar(perfil, id_envio, solicitud, destinos, intentos, log):
         raise InterruptedError("Entrega cancelada antes de iniciar el segundo tramo.")
 
     def vigilar():
+        # Consulta las cancelaciones mientras el segundo tramo está en curso.
         while not fin.wait(INTERVALO):
             try:
                 if _solicitada_cancelacion(perfil, id_envio):
@@ -88,6 +92,7 @@ def _entregar(perfil, id_envio, solicitud, destinos, intentos, log):
 
 
 def procesar_cola(perfil, destinos, intentos, log):
+    """Procesa las solicitudes publicadas y registra un resultado por entrega."""
     with abrir_cola(perfil) as ftp:
         ids = sorted({
             coincidencia.group(1) for nombre in ftp.nlst()
@@ -99,6 +104,7 @@ def procesar_cola(perfil, destinos, intentos, log):
             with abrir_cola(perfil) as ftp:
                 resultado = leer_json(ftp, respuesta)
                 if resultado is not None:
+                    # Si ya hay resultado, solo queda completar la limpieza de la cola.
                     _finalizar(ftp, id_envio, resultado)
                     continue
                 try:
@@ -118,6 +124,7 @@ def procesar_cola(perfil, destinos, intentos, log):
             except (ValueError, KeyError, TypeError, RuntimeError, YaExiste, ftplib.Error) as error:
                 resultado = {"estado": "error", "detalle": str(error)}
             with abrir_cola(perfil) as ftp:
+                # Deja el resultado disponible para el cliente antes de retirar la solicitud.
                 publicar_json(ftp, respuesta, resultado)
                 log(f"{id_envio}: {resultado['estado']} {resultado.get('detalle', '')}".rstrip())
                 _finalizar(ftp, id_envio, resultado)
@@ -127,6 +134,7 @@ def procesar_cola(perfil, destinos, intentos, log):
 
 @contextmanager
 def _bloqueo_worker():
+    """Evita dos procesos de entrega bajo la misma cuenta de Windows."""
     import msvcrt
 
     with (DATA_DIR / "intermediario.lock").open("a+b") as archivo:

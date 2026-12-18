@@ -24,6 +24,7 @@ def artefacto(id_envio, sufijo):
 
 
 def ruta_relativa(ruta):
+    """Normaliza una ruta relativa para enviarla al intermediario."""
     ruta = ruta.strip()
     if ruta in ("", "."):
         return ""
@@ -52,6 +53,7 @@ def abrir_cola(perfil):
 
 
 def leer_json(ftp, nombre):
+    """Devuelve un mensaje de la cola si está presente y tiene el formato esperado."""
     if not existe(ftp, nombre):
         return None
     datos = io.BytesIO()
@@ -69,6 +71,7 @@ def leer_json(ftp, nombre):
 
 
 def publicar_json(ftp, nombre, datos):
+    # Escribe con un nombre temporal para publicar el mensaje completo de una vez.
     temporal = f"{nombre}.{uuid4().hex}.tmp"
     try:
         contenido = io.BytesIO(json.dumps(datos, ensure_ascii=False).encode("utf-8"))
@@ -93,7 +96,7 @@ def solicitar(perfil, id_envio, destino, ruta, nombre, tam):
     for _ in range(3):
         try:
             with abrir_cola(perfil) as ftp:
-                # El intermediario publica el resultado antes de retirar la solicitud.
+                # Una solicitud o un resultado existente confirma que este ID ya se publicó.
                 if not existe(ftp, nombre_solicitud) and not existe(ftp, nombre_resultado):
                     publicar_json(ftp, nombre_solicitud, datos)
             return
@@ -108,12 +111,14 @@ def retirar_datos(perfil, id_envio):
 
 
 def esperar_resultado(perfil, id_envio, cancel, espera):
+    """Consulta el resultado y comunica al intermediario una petición de cancelación."""
     limite = time.monotonic() + espera
     limite_cancelacion = None
     cancelacion_publicada = False
     ultimo_error = ""
     while True:
         if cancel.is_set() and limite_cancelacion is None:
+            # La cancelación tiene su propio plazo para recibir una respuesta del intermediario.
             limite_cancelacion = time.monotonic() + 15
         try:
             with abrir_cola(perfil) as ftp:

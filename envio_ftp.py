@@ -9,6 +9,7 @@ from interfaz import App
 
 
 def main():
+    """Carga los ajustes y abre la ventana principal."""
     almacen = Configuracion()
     try:
         cfg = almacen.cargar()
@@ -23,6 +24,7 @@ def main():
 
 
 if __name__ == "__main__":
+    # El mismo ejecutable puede abrir la interfaz o procesar la cola del intermediario.
     if sys.argv[1:2] == ["--procesar-cola"]:
         from relevo_worker import main as procesar_cola
 
