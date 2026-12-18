@@ -1,0 +1,6 @@
+.build/
+__pycache__/
+dist/
+/config.json
+/envio_ftp.log
+/ultimas_rutas.json
