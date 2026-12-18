@@ -11,6 +11,7 @@ from cliente_ftp import cerrar, conectar, listar_dir, padre
 from configuracion import LADOS, LOG_PATH, guardar_rutas, leer_rutas
 from transferencias import Transferencia, fmt_dur, fmt_size
 
+
 class App(tk.Tk):
     def __init__(self, cfg, almacen):
         super().__init__()
@@ -22,6 +23,7 @@ class App(tk.Tk):
 
         self.cancel = threading.Event()
         self.trabajando = False
+        self.gestionando = False
         self.cerrar_al_terminar = False
         self.cargando = 0
         self.uiq = queue.Queue()
@@ -36,7 +38,10 @@ class App(tk.Tk):
         self.cargado = dict.fromkeys(LADOS, False)
 
         self.trees, self.vars = {}, {}
-        self.nav_controles, self.selectores = {}, {}
+        self.nav_controles, self.selectores, self.botones_gestion = {}, {}, {}
+        self.inicio_arrastre = None
+        self.archivos_arrastrados = ()
+        self.fila_destino = ""
         self._construir()
         self.protocol("WM_DELETE_WINDOW", self.al_cerrar)
         self.after(300, self.tick)
@@ -53,12 +58,25 @@ class App(tk.Tk):
     def _perfil(self, lado):
         return self.cfg["conexiones"].get(self.cfg["seleccion"].get(lado))
 
+    def _en_relevo(self):
+        return self.cfg.get("relevo", {}).get("activo", False)
+
     def _cargar_perfiles(self, anteriores=None):
         perfiles = self.cfg["conexiones"]
         self.ids = list(perfiles)
         nombres = [f"{perfil['nombre']} ({perfil['host']}:{perfil['port']})" for perfil in perfiles.values()]
         for lado in LADOS:
             selector = self.selectores[lado]
+            if lado == "destino" and self._en_relevo():
+                relevo = self.cfg["relevo"]
+                selector.configure(values=())
+                selector.set(f"{relevo['destino']} (vía intermediario)")
+                arbol = self.trees[lado]
+                arbol.delete(*arbol.get_children())
+                self.ruta[lado] = relevo["ruta"] or "."
+                self.vars[lado].set(self.ruta[lado])
+                self.cargado[lado] = relevo["perfil"] in perfiles
+                continue
             selector.configure(values=nombres)
             clave = self.cfg["seleccion"].get(lado)
             if clave not in perfiles:
@@ -112,10 +130,13 @@ class App(tk.Tk):
         if self.trabajando or self.cargando:
             return
         anteriores = {lado: (self.cfg["seleccion"].get(lado), self._perfil(lado)) for lado in LADOS}
+        relevo_anterior = self._en_relevo()
         ventana = Ajustes(self, self.cfg, self.almacen)
         self.wait_window(ventana)
         if ventana.resultado is not None:
             self.cfg = ventana.resultado
+            if relevo_anterior and not self._en_relevo():
+                anteriores["destino"] = (None, None)
             self._cargar_perfiles(anteriores)
 
     # ---- interfaz
@@ -141,7 +162,7 @@ class App(tk.Tk):
         cuerpo = ttk.Frame(f)
         cuerpo.pack(fill="both", expand=True, pady=(6, 0))
         tree = ttk.Treeview(cuerpo, columns=("nombre", "tam", "estado"), show="headings",
-                            selectmode="extended" if lado == "origen" else "browse")
+                            selectmode="extended")
         tree.heading("nombre", text="Nombre")
         tree.heading("tam", text="Tamaño")
         tree.heading("estado", text="Estado")
@@ -149,15 +170,30 @@ class App(tk.Tk):
         tree.column("tam", width=90, anchor="e")
         if lado == "origen":
             tree.column("estado", width=110)
+            tree.bind("<ButtonPress-1>", self._preparar_arrastre)
+            tree.bind("<B1-Motion>", self._mover_arrastre)
+            tree.bind("<ButtonRelease-1>", self._soltar_arrastre)
+            tree.bind("<Escape>", self._limpiar_arrastre)
         else:
             tree.configure(displaycolumns=("nombre", "tam"))
             tree.tag_configure("gris", foreground="#808080")
+            tree.tag_configure("soltar", background="#cce4fa")
         sb = ttk.Scrollbar(cuerpo, orient="vertical", command=tree.yview)
         tree.configure(yscrollcommand=sb.set)
         tree.pack(side="left", fill="both", expand=True)
         sb.pack(side="right", fill="y")
         tree.bind("<Double-1>", lambda e: self.doble_click(lado, e))
+        tree.bind("<<TreeviewSelect>>", lambda e: self._refrescar_gestion(lado))
         self.trees[lado] = tree
+        controles = ttk.Frame(f)
+        controles.pack(fill="x", pady=(6, 0))
+        crear = ttk.Button(controles, text="Nueva carpeta…", command=lambda: self.nueva_carpeta(lado))
+        renombrar = ttk.Button(controles, text="Renombrar carpeta…", command=lambda: self.renombrar_carpeta(lado))
+        eliminar = ttk.Button(controles, text="Eliminar…", command=lambda: self.eliminar_seleccion(lado))
+        crear.pack(side="left")
+        renombrar.pack(side="left", padx=6)
+        eliminar.pack(side="right")
+        self.botones_gestion[lado] = (crear, renombrar, eliminar)
         return f
 
     def _construir(self):
@@ -167,8 +203,6 @@ class App(tk.Tk):
         self.btn_ajustes.pack(side="left", padx=(0, 6))
         self.btn_todo = ttk.Button(top, text="Seleccionar todos los archivos", command=self.sel_todo)
         self.btn_todo.pack(side="left")
-        self.btn_mkd = ttk.Button(top, text="📁+ Nueva carpeta en destino", command=self.nueva_carpeta)
-        self.btn_mkd.pack(side="left", padx=6)
         self.btn_cancel = ttk.Button(top, text="■ Cancelar", command=self.cancelar, state="disabled")
         self.btn_cancel.pack(side="right")
         self.btn_enviar = ttk.Button(top, text="▶ Enviar seleccionados", command=self.enviar_click)
@@ -214,26 +248,136 @@ class App(tk.Tk):
     def _refrescar_botones(self):
         libre = not self.trabajando and self.cargando == 0
         for lado in LADOS:
-            self.selectores[lado].configure(state="readonly" if libre and self.ids else "disabled")
+            remoto = lado == "destino" and self._en_relevo()
+            self.selectores[lado].configure(state="readonly" if libre and self.ids and not remoto else "disabled")
             for control in self.nav_controles[lado]:
-                control.configure(state="normal" if libre and self._perfil(lado) else "disabled")
+                control.configure(state="normal" if libre and self._perfil(lado) and not remoto else "disabled")
+            self._refrescar_gestion(lado)
         self.btn_ajustes.configure(state="normal" if libre else "disabled")
         self.btn_todo.configure(state="normal" if libre and self.cargado["origen"] else "disabled")
-        self.btn_mkd.configure(state="normal" if libre and self.cargado["destino"] else "disabled")
-        self.btn_enviar.configure(state="normal" if libre and all(self.cargado.values()) else "disabled")
+        self.btn_enviar.configure(state="normal" if self._puede_enviar() else "disabled")
         self.btn_cancel.configure(state="normal" if self.trabajando else "disabled")
 
+    def _puede_gestionar(self, lado):
+        if lado == "destino" and self._en_relevo():
+            return False
+        return not self.trabajando and self.cargando == 0 and self.cargado[lado] and self._perfil(lado) is not None
+
+    def _refrescar_gestion(self, lado):
+        crear, renombrar, eliminar = self.botones_gestion[lado]
+        disponible = self._puede_gestionar(lado)
+        filas = self.trees[lado].selection() if disponible else ()
+        crear.state(["!disabled"] if disponible else ["disabled"])
+        renombrable = len(filas) == 1 and filas[0].startswith("d:")
+        renombrar.state(["!disabled"] if renombrable else ["disabled"])
+        eliminable = filas and all(fila.startswith(("f:", "d:")) for fila in filas)
+        eliminar.state(["!disabled"] if eliminable else ["disabled"])
+
+    def _pedir_nombre_carpeta(self, lado, titulo, nombre=""):
+        perfil = self._perfil(lado)
+        valor = simpledialog.askstring(
+            titulo, f"{perfil['nombre']} ({perfil['host']})\nCarpeta: {self.ruta[lado]}\n\nNombre:",
+            initialvalue=nombre, parent=self,
+        )
+        if valor is None:
+            return
+        valor = valor.strip()
+        if valor in ("", ".", "..") or any(c in "/\\" or ord(c) < 32 for c in valor):
+            messagebox.showwarning(titulo, "Escribe un nombre de carpeta válido.", parent=self)
+            return
+        return valor
+
+    def nueva_carpeta(self, lado):
+        if self._puede_gestionar(lado):
+            nombre = self._pedir_nombre_carpeta(lado, "Nueva carpeta")
+            if nombre is not None:
+                self._iniciar_gestion(lado, "crear", nombre=nombre)
+
+    def renombrar_carpeta(self, lado):
+        filas = self.trees[lado].selection()
+        if not self._puede_gestionar(lado) or len(filas) != 1 or not filas[0].startswith("d:"):
+            return
+        anterior = filas[0][2:]
+        nombre = self._pedir_nombre_carpeta(lado, "Renombrar carpeta", anterior)
+        if nombre is not None and nombre != anterior:
+            self._iniciar_gestion(lado, "renombrar", filas, nombre)
+
+    def eliminar_seleccion(self, lado):
+        filas = self.trees[lado].selection()
+        if not self._puede_gestionar(lado) or not filas or any(not f.startswith(("f:", "d:")) for f in filas):
+            return
+        perfil = self._perfil(lado)
+        nombres = "\n".join(f"• {fila[2:]}" for fila in filas[:10])
+        if len(filas) > 10:
+            nombres += f"\n… y {len(filas) - 10} más."
+        info_carpetas = "\n\nSe pueden eliminar carpetas vacías." if any(f.startswith("d:") for f in filas) else ""
+        panel = lado.capitalize()
+        if not messagebox.askyesno(
+            f"Eliminar en {panel}",
+            f"¿Eliminar permanentemente la selección en {perfil['nombre']} ({perfil['host']})?\n\n"
+            f"Carpeta: {self.ruta[lado]}\n\n{nombres}{info_carpetas}",
+            default="no", parent=self,
+        ):
+            return
+        self._iniciar_gestion(lado, "eliminar", filas)
+
+    def _iniciar_gestion(self, lado, accion, filas=(), nombre=None):
+        self.gestionando = True
+        self.cargando += 1
+        self._refrescar_botones()
+        args = (lado, self._perfil(lado), self.ruta[lado], accion, filas, nombre)
+        threading.Thread(target=self._gestion_worker, args=args, daemon=True).start()
+
+    def _gestion_worker(self, lado, perfil, ruta, accion, filas, nombre):
+        ftp = None
+        errores = []
+        abrir = ruta
+        try:
+            ftp = conectar(perfil, ruta, timeout=30)
+            if ftp.pwd() != ruta:
+                raise ValueError("El servidor abrió una carpeta distinta de la seleccionada.")
+            if accion == "crear":
+                ftp.mkd(nombre)
+                abrir = posixpath.join(ruta, nombre)
+                self.log(f"{lado.capitalize()}: carpeta creada en {abrir}")
+            elif accion == "renombrar":
+                anterior = filas[0][2:]
+                carpetas, archivos = listar_dir(ftp)
+                if anterior not in carpetas:
+                    raise ValueError(f"La carpeta «{anterior}» ya no aparece en el listado.")
+                if nombre in carpetas or any(n == nombre for n, _ in archivos):
+                    raise ValueError(f"Ya existe «{nombre}» en {ruta}.")
+                ftp.rename(anterior, nombre)
+                self.log(f"{lado.capitalize()}: {ruta} · {anterior} → {nombre}")
+            elif accion == "eliminar":
+                for fila in filas:
+                    entrada = fila[2:]
+                    borrar = ftp.rmd if fila.startswith("d:") else ftp.delete
+                    try:
+                        borrar(entrada)
+                    except Exception as error:
+                        errores.append(f"{entrada}: {error}")
+                    else:
+                        self.log(f"{lado.capitalize()}: eliminado de {ruta}: {entrada}")
+        except Exception as error:
+            errores.append(str(error))
+        finally:
+            cerrar(ftp)
+        self.uiq.put(("gestion", lado, ruta, abrir, errores))
+
     # ---- navegación
-    def navegar(self, lado, ruta, mkd=None, alt=None):
+    def navegar(self, lado, ruta, alt=None):
+        if lado == "destino" and self._en_relevo():
+            return
         perfil = self._perfil(lado)
         if self.trabajando or perfil is None:
             return
         ruta = (ruta or "/").strip() or "/"
         self.cargando += 1
         self._refrescar_botones()
-        threading.Thread(target=self._nav_worker, args=(lado, perfil, ruta, mkd, alt), daemon=True).start()
+        threading.Thread(target=self._nav_worker, args=(lado, perfil, ruta, alt), daemon=True).start()
 
-    def _nav_worker(self, lado, perfil, ruta, mkd, alt):
+    def _nav_worker(self, lado, perfil, ruta, alt):
         ftp = None
         try:
             try:
@@ -242,9 +386,6 @@ class App(tk.Tk):
                 if not alt or alt == ruta:
                     raise
                 ftp = conectar(perfil, alt)
-            if mkd:
-                ftp.mkd(mkd)
-                ftp.cwd(mkd)
             real = ftp.pwd()
             dirs, files = listar_dir(ftp)
             self.uiq.put(("dir", lado, real, dirs, files))
@@ -265,17 +406,8 @@ class App(tk.Tk):
             self.subir(lado)
         elif iid.startswith("d:"):
             self.navegar(lado, posixpath.join(self.ruta[lado], iid[2:]))
-
-    def nueva_carpeta(self):
-        nombre = simpledialog.askstring("Nueva carpeta", f"Nombre de la carpeta nueva en:\n"
-                                                         f"{self.ruta['destino']}", parent=self)
-        if not nombre:
-            return
-        nombre = nombre.strip()
-        if not nombre or "/" in nombre or "\\" in nombre:
-            messagebox.showwarning("Nueva carpeta", "Nombre no válido.")
-            return
-        self.navegar("destino", self.ruta["destino"], mkd=nombre)
+        elif lado == "origen":
+            self._preparar_arrastre(ev)
 
     def _llenar(self, lado, ruta, dirs, files):
         tree = self.trees[lado]
@@ -305,6 +437,86 @@ class App(tk.Tk):
         t = self.trees["origen"]
         t.selection_set([i for i in t.get_children() if i.startswith("f:")])
 
+    def _puede_enviar(self):
+        return not self.trabajando and self.cargando == 0 and all(self.cargado.values())
+
+    def _preparar_arrastre(self, evento):
+        self._limpiar_arrastre()
+        if not self._puede_enviar() or evento.widget.identify_region(evento.x, evento.y) != "cell":
+            return
+        fila = evento.widget.identify_row(evento.y)
+        if fila.startswith("f:"):
+            seleccion = evento.widget.selection()
+            # Tk selecciona solo la fila pulsada antes de que pueda distinguir un clic de un arrastre.
+            modificadores = evento.state & 0x0005  # Mayús o Ctrl
+            conservar = seleccion if fila in seleccion and not modificadores else ()
+            self.inicio_arrastre = (evento.x_root, evento.y_root, fila, conservar)
+
+    def _mover_arrastre(self, evento):
+        if self.inicio_arrastre is None:
+            return
+        if not self._puede_enviar():
+            return self._limpiar_arrastre()
+        if not self.archivos_arrastrados:
+            x, y, fila, seleccion = self.inicio_arrastre
+            if max(abs(evento.x_root - x), abs(evento.y_root - y)) < 6:
+                return
+            filas = seleccion or evento.widget.selection()
+            if fila not in filas:
+                return self._limpiar_arrastre()
+            self.archivos_arrastrados = tuple(iid for iid in filas if iid.startswith("f:"))
+            evento.widget.selection_set(self.archivos_arrastrados)
+        ruta, fila = self._destino_arrastre(evento)
+        self._marcar_destino(fila)
+        evento.widget.configure(cursor="hand2" if ruta is not None else "X_cursor")
+        return "break"
+
+    def _destino_arrastre(self, evento):
+        destino = self.trees["destino"]
+        if self.winfo_containing(evento.x_root, evento.y_root) is not destino:
+            return None, ""
+        x = evento.x_root - destino.winfo_rootx()
+        y = evento.y_root - destino.winfo_rooty()
+        fila = destino.identify_row(y)
+        if fila == "up" or destino.identify_region(x, y) in ("heading", "separator"):
+            return None, ""
+        ruta = self.ruta["destino"]
+        if fila.startswith("d:"):
+            return posixpath.join(ruta, fila[2:]), fila
+        return ruta, ""
+
+    def _marcar_destino(self, fila):
+        if fila == self.fila_destino:
+            return
+        destino = self.trees["destino"]
+        if self.fila_destino and destino.exists(self.fila_destino):
+            tags = destino.item(self.fila_destino, "tags")
+            destino.item(self.fila_destino, tags=tuple(tag for tag in tags if tag != "soltar"))
+        if fila:
+            destino.item(fila, tags=(*destino.item(fila, "tags"), "soltar"))
+        self.fila_destino = fila
+
+    def _limpiar_arrastre(self, evento=None):
+        activo = self.inicio_arrastre is not None
+        if self.archivos_arrastrados:
+            self.trees["origen"].configure(cursor="")
+            self._marcar_destino("")
+        self.inicio_arrastre = None
+        self.archivos_arrastrados = ()
+        if evento is not None and activo:
+            return "break"
+
+    def _soltar_arrastre(self, evento):
+        archivos = self.archivos_arrastrados
+        self._limpiar_arrastre()
+        if not archivos:
+            return
+        if self._puede_enviar():
+            ruta, _ = self._destino_arrastre(evento)
+            if ruta is not None:
+                self._enviar(archivos, ruta)
+        return "break"
+
     # ---- bucle de refresco de la interfaz
     def tick(self):
         try:
@@ -332,7 +544,20 @@ class App(tk.Tk):
                     self._refrescar_botones()
                     self.pb_file["value"] = 0
                     messagebox.showinfo("Envío terminado", m[1])
-                    self.navegar("destino", self.ruta["destino"])  # ver lo recién enviado
+                    self.navegar("destino", self.transferencia.dst_dir)
+                elif m[0] == "gestion":
+                    _, lado, ruta, abrir, errores = m
+                    for error in errores:
+                        self.log(f"ERROR en {lado}: {error}")
+                    if self.cerrar_al_terminar:
+                        self.destroy()
+                        return
+                    self.gestionando = False
+                    self.cargando -= 1
+                    self._refrescar_botones()
+                    if errores:
+                        messagebox.showwarning(f"Gestión de {lado}", "\n".join(errores[:5]), parent=self)
+                    self.navegar(lado, abrir, alt=ruta)
         except queue.Empty:
             pass
 
@@ -348,7 +573,8 @@ class App(tk.Tk):
                 self.last_t, self.last_done = ahora, total_done
             eta = (self.total - total_done) / self.vel if self.vel > 0 else 0
             self.lbl_file.configure(text=f"Archivo {n_act}/{n_tot}: {p['name']}  "
-                                         f"({fmt_size(p['done'])} / {fmt_size(p['size'])})")
+                                         f"({fmt_size(p['done'])} / {fmt_size(p['size'])})"
+                                         + (f" · {self.transferencia.etapa}" if self.transferencia.etapa else ""))
             self.lbl_total.configure(text=f"Total: {fmt_size(total_done)} / {fmt_size(self.total)}   "
                                           f"{fmt_size(self.vel)}/s   "
                                           f"Restante: {fmt_dur(eta) if eta else '—'}")
@@ -356,21 +582,35 @@ class App(tk.Tk):
 
     # ---- envío
     def enviar_click(self):
-        sel = [i[2:] for i in self.trees["origen"].selection() if i.startswith("f:")]
-        if not sel:
+        self._enviar(self.trees["origen"].selection(), self.ruta["destino"])
+
+    def _enviar(self, filas, dst_dir):
+        if not self._puede_enviar():
+            return
+        items = [(iid[2:], self.sizes[iid[2:]]) for iid in filas if iid.startswith("f:") and iid[2:] in self.sizes]
+        if not items:
             messagebox.showinfo("Envío FTP", "Selecciona al menos un archivo en el panel de ORIGEN.\n"
                                              "(Las carpetas no se envían: entra en ellas con doble clic.)")
             return
-        items = [(n, self.sizes[n]) for n in sel]
         total = sum(s for _, s in items)
         ext = self.cfg.get("extension", ".mxf")
-        src_dir, dst_dir = self.ruta["origen"], self.ruta["destino"]
+        src_dir = self.ruta["origen"]
         origen, destino = self._perfil("origen"), self._perfil("destino")
+        relevo = None
+        via = ""
+        if self._en_relevo():
+            opciones = self.cfg["relevo"]
+            cola = self.cfg["conexiones"][opciones["perfil"]]
+            relevo = {**opciones, "conexion": cola}
+            hacia = f"{opciones['destino']}  {dst_dir} (ruta relativa)"
+            via = f"VÍA:  {cola['nombre']} ({cola['host']})\n"
+        else:
+            hacia = f"{destino['nombre']} ({destino['host']})  {dst_dir}"
         if not messagebox.askyesno(
                 "Confirmar envío",
                 f"{len(items)} archivo(s), {fmt_size(total)}\n\n"
                 f"DESDE:  {origen['nombre']} ({origen['host']})  {src_dir}\n"
-                f"HACIA:  {destino['nombre']} ({destino['host']})  {dst_dir}\n\n"
+                f"{via}HACIA:  {hacia}\n\n"
                 f"Se añadirá la extensión {ext}.\n\n¿Continuar?"):
             return
         self.cancel.clear()
@@ -378,7 +618,7 @@ class App(tk.Tk):
         self.total = total
         self.last_t, self.last_done, self.vel = time.time(), 0, 0.0
         self._refrescar_botones()
-        cfg = {**self.cfg, "origen": origen, "destino": destino}
+        cfg = {**self.cfg, "origen": origen, "destino": destino, "relevo": relevo}
         self.transferencia = Transferencia(cfg, src_dir, dst_dir, self.cancel, self.uiq.put, self.log)
         threading.Thread(target=self.transferencia.ejecutar, args=(items,), daemon=True).start()
 
@@ -390,6 +630,9 @@ class App(tk.Tk):
             self.log("Cancelando…")
 
     def al_cerrar(self):
+        if self.gestionando:
+            self.cerrar_al_terminar = True
+            return
         if self.trabajando:
             if self.cerrar_al_terminar:
                 return

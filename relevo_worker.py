@@ -1,0 +1,174 @@
+"""Procesa la cola FTP desde el equipo con acceso al destino privado."""
+
+import argparse
+import ftplib
+import logging
+import posixpath
+import threading
+import time
+from contextlib import contextmanager
+
+from cliente_ftp import existe
+from configuracion import Configuracion, DATA_DIR
+from relevo import (
+    INTERVALO, SOLICITUD, abrir_cola, artefacto, leer_json, nombre_final,
+    publicar_json, ruta_relativa,
+)
+from transferencias import Transferencia, YaExiste
+
+
+def _borrar(ftp, nombre):
+    try:
+        ftp.delete(nombre)
+    except ftplib.error_perm:
+        # Si sigue presente, deja la solicitud para reintentar la limpieza.
+        if existe(ftp, nombre):
+            raise
+
+
+def _finalizar(ftp, id_envio, resultado):
+    if resultado.get("estado") in ("ok", "cancelado"):
+        _borrar(ftp, artefacto(id_envio, "datos"))
+    _borrar(ftp, artefacto(id_envio, "cancelar.json"))
+    _borrar(ftp, artefacto(id_envio, "solicitud.json"))
+
+
+def _solicitada_cancelacion(perfil, id_envio):
+    with abrir_cola(perfil) as ftp:
+        return existe(ftp, artefacto(id_envio, "cancelar.json"))
+
+
+def _ruta_real(perfil, relativa):
+    with abrir_cola(perfil) as ftp:
+        base = ftp.pwd().rstrip("/") or "/"
+        if relativa:
+            ftp.cwd(relativa)
+        actual = ftp.pwd()
+        if actual != base and not actual.startswith(base.rstrip("/") + "/"):
+            raise ValueError("La carpeta solicitada está fuera de la raíz del destino.")
+        return actual
+
+
+def _entregar(perfil, id_envio, solicitud, destinos, intentos, log):
+    destino = destinos.get(solicitud["destino"])
+    if destino is None:
+        raise ValueError("El destino solicitado no está habilitado en el intermediario.")
+    ruta = ruta_relativa(solicitud["ruta"])
+    nombre = nombre_final(solicitud["nombre"])
+    tam = solicitud["tam"]
+    if type(tam) is not int or tam < 0:
+        raise ValueError("Tamaño de entrega no válido.")
+
+    cancel = threading.Event()
+    fin = threading.Event()
+    if _solicitada_cancelacion(perfil, id_envio):
+        raise InterruptedError("Entrega cancelada antes de iniciar el segundo tramo.")
+
+    def vigilar():
+        while not fin.wait(INTERVALO):
+            try:
+                if _solicitada_cancelacion(perfil, id_envio):
+                    cancel.set()
+                    return
+            except ftplib.all_errors:
+                continue
+
+    ruta_destino = _ruta_real(destino, ruta)
+    trabajo = Transferencia({"reintentos": intentos}, perfil.get("ruta") or "/", ruta_destino, cancel, None, log)
+    monitor = threading.Thread(target=vigilar, daemon=True)
+    monitor.start()
+    try:
+        trabajo._copiar(
+            perfil, trabajo.src_dir, artefacto(id_envio, "datos"),
+            destino, ruta_destino, nombre, tam, verificar_origen=True,
+        )
+    finally:
+        fin.set()
+        monitor.join()
+
+
+def procesar_cola(perfil, destinos, intentos, log):
+    with abrir_cola(perfil) as ftp:
+        ids = sorted({
+            coincidencia.group(1) for nombre in ftp.nlst()
+            if (coincidencia := SOLICITUD.fullmatch(posixpath.basename(nombre)))
+        })
+    for id_envio in ids:
+        respuesta = artefacto(id_envio, "resultado.json")
+        try:
+            with abrir_cola(perfil) as ftp:
+                resultado = leer_json(ftp, respuesta)
+                if resultado is not None:
+                    _finalizar(ftp, id_envio, resultado)
+                    continue
+                try:
+                    solicitud = leer_json(ftp, artefacto(id_envio, "solicitud.json"))
+                except ValueError as error:
+                    resultado = {"estado": "error", "detalle": str(error)}
+                    publicar_json(ftp, respuesta, resultado)
+                    _finalizar(ftp, id_envio, resultado)
+                    continue
+            if solicitud is None:
+                continue
+            try:
+                _entregar(perfil, id_envio, solicitud, destinos, intentos, log)
+                resultado = {"estado": "ok"}
+            except InterruptedError as error:
+                resultado = {"estado": "cancelado", "detalle": str(error)}
+            except (ValueError, KeyError, TypeError, RuntimeError, YaExiste, ftplib.Error) as error:
+                resultado = {"estado": "error", "detalle": str(error)}
+            with abrir_cola(perfil) as ftp:
+                publicar_json(ftp, respuesta, resultado)
+                log(f"{id_envio}: {resultado['estado']} {resultado.get('detalle', '')}".rstrip())
+                _finalizar(ftp, id_envio, resultado)
+        except (OSError, EOFError, ValueError, ftplib.Error) as error:
+            log(f"{id_envio}: error de cola: {error}")
+
+
+@contextmanager
+def _bloqueo_worker():
+    import msvcrt
+
+    with (DATA_DIR / "intermediario.lock").open("a+b") as archivo:
+        archivo.seek(0)
+        try:
+            msvcrt.locking(archivo.fileno(), msvcrt.LK_NBLCK, 1)
+        except OSError as error:
+            raise RuntimeError("Ya hay un proceso del intermediario bajo este usuario.") from error
+        yield
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--intermediario", required=True, help="Nombre del perfil FTP de la cola")
+    parser.add_argument("--destino", action="append", required=True, help="Nombre del perfil autorizado, repetible")
+    args = parser.parse_args(argv)
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    logging.basicConfig(
+        filename=DATA_DIR / "intermediario.log", encoding="utf-8",
+        level=logging.INFO, format="%(asctime)s %(message)s",
+    )
+    try:
+        cfg = Configuracion().cargar()
+        perfiles = {perfil["nombre"]: perfil for perfil in cfg["conexiones"].values()}
+        cola = perfiles[args.intermediario]
+        destinos = {nombre: perfiles[nombre] for nombre in args.destino if nombre != args.intermediario}
+        if len(destinos) != len(set(args.destino)):
+            raise ValueError("Selecciona perfiles de destino distintos del perfil de la cola.")
+        with _bloqueo_worker():
+            logging.info("Procesando la cola de %s para %s", args.intermediario, ", ".join(destinos))
+            while True:
+                try:
+                    procesar_cola(cola, destinos, int(cfg["reintentos"]), logging.info)
+                except ftplib.all_errors as error:
+                    logging.warning("No se pudo consultar la cola: %s", error)
+                time.sleep(INTERVALO)
+    except KeyboardInterrupt:
+        return 0
+    except Exception as error:
+        logging.error("%s", error)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

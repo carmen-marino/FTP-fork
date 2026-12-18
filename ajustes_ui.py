@@ -8,6 +8,7 @@ from uuid import uuid4
 from cliente_ftp import cerrar, conectar, listar_dir
 from configuracion import validar_conexion, validar_smtp
 from notificaciones import enviar_correo
+from relevo import ruta_relativa
 
 
 def _campos(panel, datos, definiciones):
@@ -78,7 +79,8 @@ class EditorConexion(tk.Toplevel):
         panel = ttk.Frame(self, padding=12)
         panel.pack(fill="both", expand=True)
         self.vars = _campos(panel, self.datos, (
-            ("nombre", "Nombre", None), ("host", "Servidor", None), ("port", "Puerto", None),
+            ("nombre", "Nombre", None), ("host", "Dirección IP o nombre del servidor", None),
+            ("port", "Puerto", None),
             ("user", "Usuario", None), ("password", "Contraseña", None),
             ("ruta", "Carpeta inicial", None), ("tls", "Usar FTPS explícito", None),
         ))
@@ -140,9 +142,12 @@ class Ajustes(tk.Toplevel):
         conexiones = ttk.Frame(pestanas, padding=12)
         correo = ttk.Frame(pestanas, padding=12)
         envios = ttk.Frame(pestanas, padding=12)
+        relevo = ttk.Frame(pestanas, padding=12)
         pestanas.add(conexiones, text="Conexiones")
         pestanas.add(correo, text="Correo")
         pestanas.add(envios, text="Transferencias")
+        pestanas.add(relevo, text="Intermediario")
+        self._relevo(relevo)
         self._conexiones(conexiones)
         self._correo(correo)
         self.envios_vars = _campos(envios, self.datos, (
@@ -179,6 +184,11 @@ class Ajustes(tk.Toplevel):
             self.lista.insert("", "end", iid=clave, values=(perfil["nombre"], perfil["host"]))
         if seleccionado:
             self.lista.selection_set(seleccionado)
+        seleccionado = self.relevo_ids.get(self.relevo_nombre.get())
+        perfiles = self.datos["conexiones"]
+        self.relevo_ids = {perfil["nombre"]: clave for clave, perfil in perfiles.items()}
+        self.relevo_selector.configure(values=tuple(self.relevo_ids))
+        self.relevo_nombre.set(perfiles.get(seleccionado, {}).get("nombre", ""))
 
     def editar(self, clave):
         if clave == "":
@@ -224,6 +234,40 @@ class Ajustes(tk.Toplevel):
             datos["activo"] = True
         return validar_smtp(datos)
 
+    def _relevo(self, panel):
+        relevo = self.datos["relevo"]
+        self.relevo_vars = _campos(panel, relevo, (
+            ("activo", "Enviar a través del intermediario", None),
+            ("destino", "Nombre del perfil de destino", None),
+            ("ruta", "Subcarpeta relativa (opcional)", None),
+            ("espera", "Espera máxima por archivo (minutos)", None),
+        ))
+        self.relevo_ids = {perfil["nombre"]: clave for clave, perfil in self.datos["conexiones"].items()}
+        perfil = self.datos["conexiones"].get(relevo["perfil"], {})
+        self.relevo_nombre = tk.StringVar(panel, value=perfil.get("nombre", ""))
+        ttk.Label(panel, text="Perfil FTP de la cola").grid(row=4, column=0, sticky="w", padx=(0, 10), pady=4)
+        self.relevo_selector = ttk.Combobox(panel, textvariable=self.relevo_nombre, state="readonly")
+        self.relevo_selector.grid(row=4, column=1, sticky="ew", pady=4)
+        ttk.Label(
+            panel, text="El intermediario debe tener en marcha el proceso de entrega y un perfil con ese nombre.",
+            wraplength=480,
+        ).grid(row=5, columnspan=2, sticky="w", pady=8)
+
+    def recoger_relevo(self):
+        datos = _valores(self.relevo_vars)
+        datos["perfil"] = self.relevo_ids.get(self.relevo_nombre.get(), "")
+        if datos["activo"]:
+            if not datos["perfil"] or not datos["destino"]:
+                raise ValueError("Selecciona el perfil FTP de la cola e indica el nombre del destino.")
+            datos["ruta"] = ruta_relativa(datos["ruta"])
+            try:
+                datos["espera"] = int(datos["espera"])
+                if datos["espera"] < 1:
+                    raise ValueError()
+            except ValueError:
+                raise ValueError("Indica una espera de al menos un minuto para el intermediario.") from None
+        return datos
+
     def probar_correo(self):
         try:
             datos = self.recoger_correo(prueba=True)
@@ -245,7 +289,7 @@ class Ajustes(tk.Toplevel):
                 raise ValueError("Indica al menos un intento por archivo.")
             if any(caracter in datos["extension"] for caracter in "/\\\r\n"):
                 raise ValueError("La extensión contiene caracteres de ruta.")
-            self.datos.update(datos, smtp=self.recoger_correo())
+            self.datos.update(datos, smtp=self.recoger_correo(), relevo=self.recoger_relevo())
             self.almacen.guardar(self.datos)
         except Exception as error:
             messagebox.showerror("No se pudieron guardar los ajustes", str(error), parent=self)

@@ -1,5 +1,6 @@
 """Navegador y herramienta de transferencias FTP para Windows."""
 
+import sys
 import tkinter as tk
 from tkinter import messagebox
 
@@ -22,4 +23,8 @@ def main():
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--procesar-cola"]:
+        from relevo_worker import main as procesar_cola
+
+        raise SystemExit(procesar_cola(sys.argv[2:]))
     main()

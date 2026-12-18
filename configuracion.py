@@ -19,6 +19,7 @@ def configuracion_vacia():
         "seleccion": {},
         "extension": ".mxf",
         "reintentos": 5,
+        "relevo": {"activo": False, "perfil": "", "destino": "", "ruta": "", "espera": 120},
         "smtp": {"activo": False, "port": 587, "modo": "starttls", "to": []},
     }
 
@@ -47,9 +48,13 @@ def _port(valor):
 
 
 def validar_conexion(datos):
-    for campo, etiqueta in (("nombre", "nombre"), ("host", "servidor"), ("user", "usuario")):
+    for campo, mensaje in (
+        ("nombre", "Indica el nombre de la conexión."),
+        ("host", "Indica la dirección IP o el nombre del servidor."),
+        ("user", "Indica el usuario de la conexión."),
+    ):
         if not datos.get(campo, "").strip():
-            raise ValueError(f"Indica el {etiqueta} de la conexión.")
+            raise ValueError(mensaje)
     return {**datos, "port": _port(datos["port"])}
 
 
@@ -97,6 +102,7 @@ class Configuracion:
     def cargar(self):
         if self.ruta.exists():
             datos = _leer(self.ruta)
+            datos.setdefault("relevo", configuracion_vacia()["relevo"])
             for perfil in self._perfiles(datos):
                 referencia = perfil.get("credencial")
                 if referencia:

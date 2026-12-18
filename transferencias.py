@@ -6,9 +6,11 @@ import threading
 import time
 from datetime import datetime
 from hashlib import sha256
+from uuid import uuid4
 
 from cliente_ftp import cerrar, conectar, existe
 from notificaciones import enviar_correo
+from relevo import PendienteEntrega, artefacto, esperar_resultado, nombre_final, retirar_datos, solicitar
 
 BLOCK = 1024 * 1024
 
@@ -89,6 +91,7 @@ class Transferencia:
         self.prog = {"name": "", "size": 0, "done": 0}
         self.hecho_previo = 0
         self.idx = (0, 0)
+        self.etapa = ""
 
     def avance(self, bloque):
         self.prog["done"] += len(bloque)
@@ -117,6 +120,10 @@ class Transferencia:
                 resultados.append((nombre, tam, "CANCELADO", ""))
                 self.publicar(("estado", nombre, "Cancelado"))
                 self.log(f"Cancelado {nombre}")
+            except PendienteEntrega as e:
+                resultados.append((nombre, tam, "PENDIENTE", str(e)))
+                self.publicar(("estado", nombre, "Pendiente en el intermediario"))
+                self.log(str(e))
             except Exception as e:
                 resultados.append((nombre, tam, "ERROR", str(e)))
                 self.publicar(("estado", nombre, "✖ Error"))
@@ -128,22 +135,34 @@ class Transferencia:
         ok = [r for r in resultados if r[2] == "OK"]
         err = [r for r in resultados if r[2] == "ERROR"]
         canc = [r for r in resultados if r[2] == "CANCELADO"]
+        pendientes = [r for r in resultados if r[2] == "PENDIENTE"]
         ext = self.cfg.get("extension", ".mxf")
+        relevo = self.cfg.get("relevo") or {}
+        relevo = relevo if relevo.get("activo") else None
+        destino = relevo["destino"] if relevo else self.cfg["destino"]["host"]
 
         lineas = [f"Operador: {getpass.getuser()}  (equipo: {socket.gethostname()})",
                   f"Inicio: {inicio:%d/%m/%Y %H:%M:%S}",
                   f"Fin:    {fin:%d/%m/%Y %H:%M:%S}",
                   f"Origen:  {self.cfg['origen']['host']}  {src_dir}",
-                  f"Destino: {self.cfg['destino']['host']}  {dst_dir}", ""]
+                  f"Destino: {destino}  {dst_dir}"]
+        if relevo:
+            lineas.append(f"Intermediario: {relevo['conexion']['host']}")
+        lineas.append("")
         lineas.append(f"Enviados correctamente ({len(ok)}):")
         lineas += [f"  - {r[0]}{ext}  ({fmt_size(r[1])}, {r[3]})" for r in ok] or ["  (ninguno)"]
         if err:
             lineas += ["", f"Con error ({len(err)}):"] + [f"  - {r[0]}: {r[3]}" for r in err]
         if canc:
             lineas += ["", f"Cancelados ({len(canc)}):"] + [f"  - {r[0]}" for r in canc]
+        if pendientes:
+            lineas += ["", f"Pendientes ({len(pendientes)}):"] + [f"  - {r[0]}: {r[3]}" for r in pendientes]
         cuerpo = "\n".join(lineas)
 
-        asunto = f"[Envío FTP] {len(ok)} correctos, {len(err)} con error, {len(canc)} cancelados - {fin:%d/%m/%Y}"
+        asunto = f"[Envío FTP] {len(ok)} correctos, {len(err)} con error, {len(canc)} cancelados"
+        if pendientes:
+            asunto += f", {len(pendientes)} pendientes"
+        asunto += f" - {fin:%d/%m/%Y}"
         extra = ""
         if self.cfg["smtp"].get("activo"):
             try:
@@ -154,19 +173,50 @@ class Transferencia:
                 self.log(f"ERROR al enviar el correo: {e}")
                 extra = f"\n\n⚠ Error de correo: {e}"
 
-        self.publicar(("fin", f"Correctos: {len(ok)}\nCon error: {len(err)}\nCancelados: {len(canc)}{extra}"))
+        resumen = f"Correctos: {len(ok)}\nCon error: {len(err)}\nCancelados: {len(canc)}"
+        if pendientes:
+            resumen += f"\nPendientes en el intermediario: {len(pendientes)}"
+        self.publicar(("fin", resumen + extra))
 
     def transferir(self, nombre, size):
         cfg = self.cfg
         final = nombre + cfg.get("extension", ".mxf")
-        origen = cfg["origen"]
+        relevo = cfg.get("relevo") or {}
+        if relevo.get("activo"):
+            return self._por_intermediario(relevo, nombre, nombre_final(final), size)
+        return self._copiar(cfg["origen"], self.src_dir, nombre, cfg["destino"], self.dst_dir, final, size)
+
+    def _por_intermediario(self, relevo, nombre, final, size):
+        id_envio = uuid4().hex
+        cola = relevo["conexion"]
+        self.etapa = "Origen → intermediario"
+        self._copiar(
+            self.cfg["origen"], self.src_dir, nombre, cola, cola.get("ruta") or "/",
+            artefacto(id_envio, "datos"), size,
+        )
+        if self.cancel.is_set():
+            try:
+                retirar_datos(cola, id_envio)
+            except ftplib.all_errors as error:
+                self.log(f"No se pudo retirar el archivo {id_envio} del intermediario: {error}")
+            raise InterruptedError("Cancelado antes de publicar la entrega.")
+        self.etapa = "Intermediario → destino · esperando confirmación"
+        solicitar(cola, id_envio, relevo["destino"], self.dst_dir, final, size)
+        self.log(f"Entrega {id_envio}: publicada para {relevo['destino']}")
+        resultado = esperar_resultado(cola, id_envio, self.cancel, 60 * relevo["espera"])
+        if resultado.get("estado") == "cancelado":
+            raise InterruptedError(resultado.get("detalle", "Entrega cancelada."))
+        if resultado.get("estado") != "ok":
+            raise RuntimeError(resultado.get("detalle") or "El intermediario no confirmó la entrega.")
+
+    def _copiar(self, origen, ruta_origen, nombre, destino, ruta_destino, final, size, verificar_origen=False):
         identidad = (
             origen["host"].lower(), int(origen["port"]), origen["user"], origen.get("tls", False),
-            self.src_dir, nombre, size, final,
+            ruta_origen, nombre, size, final,
         )
         huella = sha256(repr(identidad).encode("utf-8")).hexdigest()[:24]
         tmp = f"envioftp-{huella}.part"
-        intentos = int(cfg.get("reintentos", 5))
+        intentos = int(self.cfg.get("reintentos", 5))
         ultimo = None
 
         for intento in range(1, intentos + 1):
@@ -174,8 +224,10 @@ class Transferencia:
             try:
                 if self.cancel.is_set():
                     raise InterruptedError("Cancelado")
-                src = conectar(origen, self.src_dir)
-                dst = conectar(cfg["destino"], self.dst_dir)
+                src = conectar(origen, ruta_origen)
+                if verificar_origen and src.size(nombre) != size:
+                    raise ValueError(f"Tamaño inesperado en el intermediario para «{nombre}».")
+                dst = conectar(destino, ruta_destino)
 
                 if existe(dst, final):
                     raise YaExiste(f"{final} ya existe en el destino (no se sobrescribe)")
