@@ -6,6 +6,7 @@ import queue
 import socket
 import threading
 import time
+from dataclasses import dataclass, field
 from datetime import datetime
 from hashlib import sha256
 from uuid import uuid4
@@ -33,6 +34,23 @@ def fmt_dur(s):
 
 class YaExiste(Exception):
     pass
+
+
+@dataclass(frozen=True)
+class ArchivoEnvio:
+    nombre: str
+    tam: int
+    origen: dict = field(repr=False)
+    ruta: str
+    perfil_id: str | None = None
+
+    @property
+    def clave(self):
+        return self.perfil_id, self.ruta, self.nombre
+
+    @property
+    def referencia(self):
+        return f"{self.origen.get('nombre', self.origen['host'])} · {self.ruta.rstrip('/')}/{self.nombre}"
 
 
 class Pipe:
@@ -103,46 +121,49 @@ class Transferencia:
 
     def ejecutar(self, items):
         """Envía los archivos en orden y reúne un resultado por archivo."""
-        src_dir, dst_dir = self.src_dir, self.dst_dir
+        items = [
+            item if isinstance(item, ArchivoEnvio) else ArchivoEnvio(*item, self.cfg["origen"], self.src_dir)
+            for item in items
+        ]
         inicio = datetime.now()
         resultados = []
         n = len(items)
-        for k, (nombre, tam) in enumerate(items, 1):
+        for k, archivo in enumerate(items, 1):
             self.idx = (k, n)
             if self.cancel.is_set():
-                resultados.append((nombre, tam, "CANCELADO", ""))
-                self.publicar(("estado", nombre, "Cancelado"))
+                resultados.append((archivo, "CANCELADO", ""))
+                self.publicar(("estado", archivo, "Cancelado"))
                 continue
-            self.publicar(("estado", nombre, "Enviando…"))
-            self.log(f"Enviando {nombre} ({fmt_size(tam)})")
+            self.publicar(("estado", archivo, "Enviando…"))
+            self.log(f"Enviando {archivo.referencia} ({fmt_size(archivo.tam)})")
             t0 = time.time()
             try:
-                self.transferir(nombre, tam)
+                self.transferir(archivo)
                 dur = fmt_dur(time.time() - t0)
-                resultados.append((nombre, tam, "OK", dur))
-                self.publicar(("estado", nombre, "✔ Enviado"))
-                self.log(f"OK {nombre} en {dur}")
+                resultados.append((archivo, "OK", dur))
+                self.publicar(("estado", archivo, "✔ Enviado"))
+                self.log(f"OK {archivo.referencia} en {dur}")
             except InterruptedError:
-                resultados.append((nombre, tam, "CANCELADO", ""))
-                self.publicar(("estado", nombre, "Cancelado"))
-                self.log(f"Cancelado {nombre}")
+                resultados.append((archivo, "CANCELADO", ""))
+                self.publicar(("estado", archivo, "Cancelado"))
+                self.log(f"Cancelado {archivo.referencia}")
             except PendienteEntrega as e:
-                resultados.append((nombre, tam, "PENDIENTE", str(e)))
-                self.publicar(("estado", nombre, "Pendiente en el intermediario"))
+                resultados.append((archivo, "PENDIENTE", str(e)))
+                self.publicar(("estado", archivo, "Pendiente en el intermediario"))
                 self.log(str(e))
             except Exception as e:
-                resultados.append((nombre, tam, "ERROR", str(e)))
-                self.publicar(("estado", nombre, "✖ Error"))
-                self.log(f"ERROR {nombre}: {e}")
+                resultados.append((archivo, "ERROR", str(e)))
+                self.publicar(("estado", archivo, "✖ Error"))
+                self.log(f"ERROR {archivo.referencia}: {e}")
             self.prog = {"name": "", "size": 0, "done": 0}
-            self.hecho_previo += tam
+            self.hecho_previo += archivo.tam
 
         fin = datetime.now()
         # El cuadro de diálogo y el correo se preparan a partir de estos resultados.
-        ok = [r for r in resultados if r[2] == "OK"]
-        err = [r for r in resultados if r[2] == "ERROR"]
-        canc = [r for r in resultados if r[2] == "CANCELADO"]
-        pendientes = [r for r in resultados if r[2] == "PENDIENTE"]
+        ok = [r for r in resultados if r[1] == "OK"]
+        err = [r for r in resultados if r[1] == "ERROR"]
+        canc = [r for r in resultados if r[1] == "CANCELADO"]
+        pendientes = [r for r in resultados if r[1] == "PENDIENTE"]
         ext = self.cfg.get("extension", ".mxf")
         relevo = self.cfg.get("relevo") or {}
         relevo = relevo if relevo.get("activo") else None
@@ -151,19 +172,23 @@ class Transferencia:
         lineas = [f"Operador: {getpass.getuser()}  (equipo: {socket.gethostname()})",
                   f"Inicio: {inicio:%d/%m/%Y %H:%M:%S}",
                   f"Fin:    {fin:%d/%m/%Y %H:%M:%S}",
-                  f"Origen:  {self.cfg['origen']['host']}  {src_dir}",
-                  f"Destino: {destino}  {dst_dir}"]
+                  f"Destino: {destino}  {self.dst_dir}"]
         if relevo:
             lineas.append(f"Intermediario: {relevo['conexion']['host']}")
         lineas.append("")
         lineas.append(f"Enviados correctamente ({len(ok)}):")
-        lineas += [f"  - {r[0]}{ext}  ({fmt_size(r[1])}, {r[3]})" for r in ok] or ["  (ninguno)"]
+        lineas += [
+            f"  - {archivo.referencia} → {archivo.nombre}{ext} ({fmt_size(archivo.tam)}, {duracion})"
+            for archivo, _, duracion in ok
+        ] or ["  (ninguno)"]
         if err:
-            lineas += ["", f"Con error ({len(err)}):"] + [f"  - {r[0]}: {r[3]}" for r in err]
+            lineas += ["", f"Con error ({len(err)}):"] + [f"  - {a.referencia}: {detalle}" for a, _, detalle in err]
         if canc:
-            lineas += ["", f"Cancelados ({len(canc)}):"] + [f"  - {r[0]}" for r in canc]
+            lineas += ["", f"Cancelados ({len(canc)}):"] + [f"  - {a.referencia}" for a, _, _ in canc]
         if pendientes:
-            lineas += ["", f"Pendientes ({len(pendientes)}):"] + [f"  - {r[0]}: {r[3]}" for r in pendientes]
+            lineas += ["", f"Pendientes ({len(pendientes)}):"] + [
+                f"  - {a.referencia}: {detalle}" for a, _, detalle in pendientes
+            ]
         cuerpo = "\n".join(lineas)
 
         asunto = f"[Envío FTP] {len(ok)} correctos, {len(err)} con error, {len(canc)} cancelados"
@@ -183,25 +208,27 @@ class Transferencia:
         resumen = f"Correctos: {len(ok)}\nCon error: {len(err)}\nCancelados: {len(canc)}"
         if pendientes:
             resumen += f"\nPendientes en el intermediario: {len(pendientes)}"
-        self.publicar(("fin", resumen + extra))
+        self.publicar(("fin", resumen + extra, resultados))
 
-    def transferir(self, nombre, size):
+    def transferir(self, archivo):
         """Elige la ruta directa o la ruta por intermediario para un archivo."""
         cfg = self.cfg
-        final = nombre + cfg.get("extension", ".mxf")
+        final = archivo.nombre + cfg.get("extension", ".mxf")
         relevo = cfg.get("relevo") or {}
         if relevo.get("activo"):
-            return self._por_intermediario(relevo, nombre, nombre_final(final), size)
-        return self._copiar(cfg["origen"], self.src_dir, nombre, cfg["destino"], self.dst_dir, final, size)
+            return self._por_intermediario(relevo, archivo, nombre_final(final))
+        return self._copiar(
+            archivo.origen, archivo.ruta, archivo.nombre, cfg["destino"], self.dst_dir, final, archivo.tam,
+        )
 
-    def _por_intermediario(self, relevo, nombre, final, size):
+    def _por_intermediario(self, relevo, archivo, final):
         # Copia primero los datos. La solicitud se publica cuando ya están en la cola.
         id_envio = uuid4().hex
         cola = relevo["conexion"]
         self.etapa = "Origen → intermediario"
         self._copiar(
-            self.cfg["origen"], self.src_dir, nombre, cola, cola.get("ruta") or "/",
-            artefacto(id_envio, "datos"), size,
+            archivo.origen, archivo.ruta, archivo.nombre, cola, cola.get("ruta") or "/",
+            artefacto(id_envio, "datos"), archivo.tam,
         )
         if self.cancel.is_set():
             try:
@@ -210,7 +237,7 @@ class Transferencia:
                 self.log(f"No se pudo retirar el archivo {id_envio} del intermediario: {error}")
             raise InterruptedError("Cancelado antes de publicar la entrega.")
         self.etapa = "Intermediario → destino · esperando confirmación"
-        solicitar(cola, id_envio, relevo["destino"], self.dst_dir, final, size)
+        solicitar(cola, id_envio, relevo["destino"], self.dst_dir, final, archivo.tam)
         self.log(f"Entrega {id_envio}: publicada para {relevo['destino']}")
         resultado = esperar_resultado(cola, id_envio, self.cancel, 60 * relevo["espera"])
         if resultado.get("estado") == "cancelado":

@@ -4,6 +4,7 @@ from ftplib import error_perm
 import unittest
 from unittest.mock import Mock, call, patch
 
+from ajustes_ui import Ajustes
 from configuracion import configuracion_vacia
 from interfaz import App
 
@@ -37,9 +38,16 @@ class PanelesTests(unittest.TestCase):
 
     def _evento(self, evento, punto):
         x, y = punto
-        self.origen.event_generate(
-            evento, x=x - self.origen.winfo_rootx(), y=y - self.origen.winfo_rooty(), rootx=x, rooty=y,
-        )
+        # Los eventos son simulados. Aísla la prueba de las ventanas abiertas en el escritorio.
+        seccion = next((
+            arbol for arbol in (self.origen, self.destino)
+            if arbol.winfo_rootx() <= x < arbol.winfo_rootx() + arbol.winfo_width()
+            and arbol.winfo_rooty() <= y < arbol.winfo_rooty() + arbol.winfo_height()
+        ), None)
+        with patch.object(self.app, "winfo_containing", return_value=seccion):
+            self.origen.event_generate(
+                evento, x=x - self.origen.winfo_rootx(), y=y - self.origen.winfo_rooty(), rootx=x, rooty=y,
+            )
 
     def test_arrastre_multiple_a_subcarpeta(self):
         self.origen.selection_set("f:a.txt", "f:b.txt")
@@ -171,6 +179,51 @@ class PanelesTests(unittest.TestCase):
         self.app._llenar("origen", "/origen", ["carpeta"], [("a.txt", 3), ("nuevo.txt", 6)])
         self.assertEqual(self.origen.selection(), ("f:a.txt",))
         self.assertTrue(self.origen.exists("f:nuevo.txt"))
+
+    def test_cola_mantiene_los_archivos_al_cambiar_de_carpeta(self):
+        self.origen.selection_set("f:a.txt")
+        self.app.encolar_seleccion()
+        self.app.encolar_seleccion()
+        self.app._llenar("origen", "/otra", [], [("c.txt", 12)])
+        self.origen.selection_set("f:c.txt")
+        self.app.encolar_seleccion()
+
+        with patch.object(self.app, "_enviar_lote") as enviar:
+            self.app._enviar_cola("/destino")
+        items, destino = enviar.call_args.args
+        self.assertEqual([(a.ruta, a.nombre) for a in items], [("/origen", "a.txt"), ("/otra", "c.txt")])
+        self.assertEqual(destino, "/destino")
+        self.assertTrue(enviar.call_args.kwargs["desde_cola"])
+
+    def test_cola_detecta_archivos_con_el_mismo_nombre_de_destino(self):
+        for ruta in ("/primera", "/segunda"):
+            self.app._llenar("origen", ruta, [], [("video", 8)])
+            self.origen.selection_set("f:video")
+            self.app.encolar_seleccion()
+        with patch("interfaz.messagebox.showwarning") as aviso, patch.object(self.app, "_enviar_lote") as enviar:
+            self.app._enviar_cola("/destino")
+        aviso.assert_called_once()
+        enviar.assert_not_called()
+        self.assertEqual(len(self.app.cola_envios), 2)
+
+    def test_importacion_rellena_ajustes_y_espera_a_guardar(self):
+        almacen = Mock()
+        datos = configuracion_vacia()
+        datos.update(extension=".txt", reintentos=2)
+        datos["conexiones"]["privado"] = {"nombre": "Privado", "host": "ftp.test"}
+        datos["relevo"].update(activo=True, perfil="privado", destino="Destino FTP", ruta="archivo")
+        almacen.importar.return_value = datos
+        dialogo = Ajustes(self.app, self.app.cfg, almacen)
+        with patch("ajustes_ui.filedialog.askopenfilename", return_value="ajustes.json"):
+            dialogo.importar()
+
+        self.assertEqual(dialogo.envios_vars["extension"].get(), ".txt")
+        self.assertEqual(dialogo.relevo_nombre.get(), "Privado")
+        self.assertEqual(dialogo.relevo_vars["ruta"].get(), "archivo")
+        almacen.guardar.assert_not_called()
+        dialogo.guardar()
+        almacen.guardar.assert_called_once()
+        self.assertTrue(dialogo.resultado["relevo"]["activo"])
 
 
 if __name__ == "__main__":

@@ -4,13 +4,13 @@ import queue
 import threading
 import tkinter as tk
 from copy import deepcopy
-from tkinter import messagebox, ttk
+from pathlib import Path
+from tkinter import filedialog, messagebox, ttk
 from uuid import uuid4
 
 from cliente_ftp import cerrar, conectar, listar_dir
-from configuracion import validar_conexion, validar_smtp
+from configuracion import validar_conexion, validar_relevo, validar_smtp, validar_transferencias
 from notificaciones import enviar_correo
-from relevo import ruta_relativa
 
 
 def _campos(panel, datos, definiciones):
@@ -151,10 +151,12 @@ class Ajustes(tk.Toplevel):
         correo = ttk.Frame(pestanas, padding=12)
         envios = ttk.Frame(pestanas, padding=12)
         relevo = ttk.Frame(pestanas, padding=12)
+        archivo = ttk.Frame(pestanas, padding=12)
         pestanas.add(conexiones, text="Conexiones")
         pestanas.add(correo, text="Correo")
         pestanas.add(envios, text="Transferencias")
         pestanas.add(relevo, text="Intermediario")
+        pestanas.add(archivo, text="Importar y exportar")
         self._relevo(relevo)
         self._conexiones(conexiones)
         self._correo(correo)
@@ -162,6 +164,7 @@ class Ajustes(tk.Toplevel):
             ("extension", "Extensión que se añadirá", None),
             ("reintentos", "Intentos por archivo", None),
         ))
+        self._archivo(archivo)
         acciones = ttk.Frame(self, padding=(10, 0, 10, 10))
         acciones.pack(fill="x")
         ttk.Button(acciones, text="Guardar ajustes", command=self.guardar).pack(side="right")
@@ -266,17 +269,58 @@ class Ajustes(tk.Toplevel):
     def recoger_relevo(self):
         datos = _valores(self.relevo_vars)
         datos["perfil"] = self.relevo_ids.get(self.relevo_nombre.get(), "")
-        if datos["activo"]:
-            if not datos["perfil"] or not datos["destino"]:
-                raise ValueError("Selecciona el perfil FTP de la cola e indica el nombre del destino.")
-            datos["ruta"] = ruta_relativa(datos["ruta"])
-            try:
-                datos["espera"] = int(datos["espera"])
-                if datos["espera"] < 1:
-                    raise ValueError()
-            except ValueError:
-                raise ValueError("Indica una espera de al menos un minuto para el intermediario.") from None
-        return datos
+        return validar_relevo(datos, self.datos["conexiones"])
+
+    def _archivo(self, panel):
+        self.estado_archivo = tk.StringVar(panel)
+        ttk.Button(panel, text="Exportar configuración…", command=self.exportar).pack(anchor="w")
+        ttk.Button(panel, text="Importar configuración…", command=self.importar).pack(anchor="w", pady=(12, 0))
+        ttk.Label(panel, text="Pulsa Guardar ajustes para aplicar los datos importados.").pack(
+            anchor="w", pady=(6, 0),
+        )
+        ttk.Label(panel, textvariable=self.estado_archivo, wraplength=480).pack(anchor="w", pady=12)
+
+    def exportar(self):
+        try:
+            datos = self._recoger()
+            ruta = filedialog.asksaveasfilename(
+                title="Exportar configuración", parent=self, initialfile="envioftp-config.json",
+                defaultextension=".json", filetypes=(("Configuración JSON", "*.json"),),
+            )
+            if ruta:
+                self.almacen.exportar(Path(ruta), datos)
+                self.estado_archivo.set(f"Configuración exportada a {ruta}")
+        except (OSError, ValueError) as error:
+            messagebox.showerror("No se pudo exportar la configuración", str(error), parent=self)
+
+    def importar(self):
+        ruta = filedialog.askopenfilename(
+            title="Importar configuración", parent=self, filetypes=(("Configuración JSON", "*.json"),),
+        )
+        if not ruta:
+            return
+        actuales = {**self.datos, "smtp": {**self.datos["smtp"], **_valores(self.smtp_vars)}}
+        try:
+            datos = self.almacen.importar(Path(ruta), actuales)
+        except (OSError, ValueError) as error:
+            messagebox.showerror("No se pudo importar la configuración", str(error), parent=self)
+            return
+
+        self.datos = datos
+        correo = datos["smtp"]
+        for variables, valores in (
+            (self.smtp_vars, {**correo, "to": ", ".join(correo["to"])}),
+            (self.envios_vars, datos),
+            (self.relevo_vars, datos["relevo"]),
+        ):
+            for campo, variable in variables.items():
+                variable.set(valores.get(campo, ""))
+        perfil = datos["conexiones"].get(datos["relevo"]["perfil"], {})
+        self.relevo_ids = {perfil["nombre"]: clave for clave, perfil in datos["conexiones"].items()}
+        self.relevo_nombre.set(perfil.get("nombre", ""))
+        self.refrescar()
+        self.smtp_estado.set("")
+        self.estado_archivo.set(f"Configuración cargada desde {ruta}. Revisa los datos y pulsa Guardar ajustes.")
 
     def probar_correo(self):
         try:
@@ -291,18 +335,16 @@ class Ajustes(tk.Toplevel):
 
         _probar(self, self.smtp_boton, self.smtp_estado, enviar_prueba)
 
+    def _recoger(self):
+        transferencias = validar_transferencias(_valores(self.envios_vars))
+        return {**self.datos, **transferencias, "smtp": self.recoger_correo(), "relevo": self.recoger_relevo()}
+
     def guardar(self):
         try:
-            datos = _valores(self.envios_vars)
-            datos["reintentos"] = int(datos["reintentos"])
-            if datos["reintentos"] < 1:
-                raise ValueError("Indica al menos un intento por archivo.")
-            if any(caracter in datos["extension"] for caracter in "/\\\r\n"):
-                raise ValueError("La extensión contiene caracteres de ruta.")
-            self.datos.update(datos, smtp=self.recoger_correo(), relevo=self.recoger_relevo())
-            self.almacen.guardar(self.datos)
+            datos = self._recoger()
+            self.almacen.guardar(datos)
         except Exception as error:
             messagebox.showerror("No se pudieron guardar los ajustes", str(error), parent=self)
             return
-        self.resultado = self.datos
+        self.resultado = datos
         self.destroy()

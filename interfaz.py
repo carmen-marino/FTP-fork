@@ -5,13 +5,16 @@ import queue
 import threading
 import time
 import tkinter as tk
+from collections import Counter
+from dataclasses import replace
 from datetime import datetime
 from tkinter import messagebox, simpledialog, ttk
 
 from ajustes_ui import Ajustes
 from cliente_ftp import cerrar, conectar, listar_dir, padre
+from cola_ui import ColaEnvios
 from configuracion import LADOS, LOG_PATH, guardar_rutas, leer_rutas
-from transferencias import Transferencia, fmt_dur, fmt_size
+from transferencias import ArchivoEnvio, Transferencia, fmt_dur, fmt_size
 
 
 class App(tk.Tk):
@@ -33,6 +36,8 @@ class App(tk.Tk):
         # Los hilos de FTP y transferencia dejan sus mensajes en esta cola.
         self.uiq = queue.Queue()
         self.sizes = {}
+        self.cola_envios = {}
+        self.enviando_cola = False
         self.transferencia = None
         self.total = 0
         self.last_t = time.time()
@@ -213,6 +218,10 @@ class App(tk.Tk):
         self.btn_todo.pack(side="left")
         self.btn_actualizar = ttk.Button(top, text="Actualizar vista", command=self.actualizar_vista)
         self.btn_actualizar.pack(side="left", padx=6)
+        self.btn_encolar = ttk.Button(top, text="Añadir a la cola", command=self.encolar_seleccion)
+        self.btn_encolar.pack(side="left")
+        self.btn_cola = ttk.Button(top, text="Cola (0)…", command=self.abrir_cola)
+        self.btn_cola.pack(side="left", padx=6)
         self.btn_cancel = ttk.Button(top, text="■ Cancelar", command=self.cancelar, state="disabled")
         self.btn_cancel.pack(side="right")
         self.btn_enviar = ttk.Button(top, text="▶ Enviar seleccionados", command=self.enviar_click)
@@ -268,6 +277,10 @@ class App(tk.Tk):
         self.btn_ajustes.configure(state="normal" if libre else "disabled")
         self.btn_todo.configure(state="normal" if libre and self.cargado["origen"] else "disabled")
         self.btn_actualizar.configure(state="normal" if libre and any(navegables.values()) else "disabled")
+        self.btn_encolar.configure(state="normal" if libre and self.cargado["origen"] else "disabled")
+        self.btn_cola.configure(
+            text=f"Cola ({len(self.cola_envios)})…", state="normal" if libre and self.cola_envios else "disabled",
+        )
         self.btn_enviar.configure(state="normal" if self._puede_enviar() else "disabled")
         self.btn_cancel.configure(state="normal" if self.trabajando else "disabled")
 
@@ -566,11 +579,20 @@ class App(tk.Tk):
                     self.vars[m[1]].set(self.ruta[m[1]])
                     self._refrescar_botones()
                 elif m[0] == "estado":
-                    t = self.trees["origen"]
-                    if t.exists("f:" + m[1]):
-                        t.set("f:" + m[1], "estado", m[2])
+                    _, archivo, estado = m
+                    if (archivo.perfil_id, archivo.ruta) == (
+                        self.cfg["seleccion"].get("origen"), self.ruta["origen"],
+                    ):
+                        t = self.trees["origen"]
+                        if t.exists("f:" + archivo.nombre):
+                            t.set("f:" + archivo.nombre, "estado", estado)
                 elif m[0] == "fin":
                     self.trabajando = False
+                    if self.enviando_cola:
+                        for archivo, estado, _ in m[2]:
+                            if estado in ("OK", "PENDIENTE"):
+                                self.cola_envios.pop(archivo.clave, None)
+                        self.enviando_cola = False
                     if self.cerrar_al_terminar:
                         self.destroy()
                         return
@@ -620,40 +642,105 @@ class App(tk.Tk):
     def _enviar(self, filas, dst_dir):
         if not self._puede_enviar():
             return
-        items = [(iid[2:], self.sizes[iid[2:]]) for iid in filas if iid.startswith("f:") and iid[2:] in self.sizes]
+        self._enviar_lote(self._archivos_de_origen(filas), dst_dir)
+
+    def _archivos_de_origen(self, filas):
+        perfil_id = self.cfg["seleccion"].get("origen")
+        origen, ruta = self._perfil("origen"), self.ruta["origen"]
+        return [
+            ArchivoEnvio(iid[2:], self.sizes[iid[2:]], origen, ruta, perfil_id)
+            for iid in filas if iid.startswith("f:") and iid[2:] in self.sizes
+        ]
+
+    def encolar_seleccion(self):
+        if self.trabajando or self.cargando or not self.cargado["origen"]:
+            return
+        archivos = self._archivos_de_origen(self.trees["origen"].selection())
+        if not archivos:
+            messagebox.showinfo("Cola de envíos", "Selecciona archivos en Origen para añadirlos.", parent=self)
+            return
+        for archivo in archivos:
+            self.cola_envios[archivo.clave] = archivo
+        self._refrescar_botones()
+
+    def abrir_cola(self):
+        if self.trabajando or self.cargando:
+            return
+        ruta = self.ruta["destino"]
+        destino = self._ruta_de_entrega(ruta) if self.cargado["destino"] else ""
+        ventana = ColaEnvios(self, self.cola_envios, destino)
+        self.wait_window(ventana)
+        self._refrescar_botones()
+        if ventana.enviar:
+            self._enviar_cola(ruta)
+
+    def _enviar_cola(self, ruta):
+        if self.trabajando or self.cargando or not self.cargado["destino"] or not self.cola_envios:
+            return
+        items = []
+        for archivo in self.cola_envios.values():
+            perfil = self.cfg["conexiones"].get(archivo.perfil_id)
+            if perfil is None or any(
+                perfil.get(campo) != archivo.origen.get(campo) for campo in ("host", "port", "user", "tls")
+            ):
+                messagebox.showwarning(
+                    "Cola de envíos",
+                    f"Ha cambiado la conexión de {archivo.referencia}. Quita esa entrada y vuelve a añadirla.",
+                    parent=self,
+                )
+                return
+            items.append(replace(archivo, origen=perfil))
+        repetidos = [nombre for nombre, cantidad in Counter(a.nombre for a in items).items() if cantidad > 1]
+        if repetidos:
+            messagebox.showwarning(
+                "Cola de envíos",
+                "Coinciden los nombres de destino. Quita los duplicados o envíalos a carpetas distintas.\n\n"
+                + "\n".join(repetidos[:8]),
+                parent=self,
+            )
+            return
+        self._enviar_lote(items, ruta, desde_cola=True)
+
+    def _ruta_de_entrega(self, ruta):
+        if self._en_relevo():
+            return f"{self.cfg['relevo']['destino']}  {ruta} (ruta relativa)"
+        destino = self._perfil("destino")
+        return f"{destino['nombre']} ({destino['host']})  {ruta}"
+
+    def _enviar_lote(self, items, dst_dir, desde_cola=False):
         if not items:
             messagebox.showinfo("Envío FTP", "Selecciona al menos un archivo en el panel de ORIGEN.\n"
                                              "(Las carpetas no se envían: entra en ellas con doble clic.)")
             return
-        total = sum(s for _, s in items)
+        total = sum(archivo.tam for archivo in items)
         ext = self.cfg.get("extension", ".mxf")
-        src_dir = self.ruta["origen"]
-        origen, destino = self._perfil("origen"), self._perfil("destino")
+        fuentes = list(dict.fromkeys(f"{a.origen['nombre']} ({a.origen['host']})  {a.ruta}" for a in items))
+        desde = "\n".join(fuentes[:5])
+        if len(fuentes) > 5:
+            desde += f"\n… y {len(fuentes) - 5} más."
         relevo = None
         via = ""
         if self._en_relevo():
             opciones = self.cfg["relevo"]
             cola = self.cfg["conexiones"][opciones["perfil"]]
             relevo = {**opciones, "conexion": cola}
-            hacia = f"{opciones['destino']}  {dst_dir} (ruta relativa)"
             via = f"VÍA:  {cola['nombre']} ({cola['host']})\n"
-        else:
-            hacia = f"{destino['nombre']} ({destino['host']})  {dst_dir}"
         if not messagebox.askyesno(
                 "Confirmar envío",
                 f"{len(items)} archivo(s), {fmt_size(total)}\n\n"
-                f"DESDE:  {origen['nombre']} ({origen['host']})  {src_dir}\n"
-                f"{via}HACIA:  {hacia}\n\n"
+                f"DESDE:  {desde}\n"
+                f"{via}HACIA:  {self._ruta_de_entrega(dst_dir)}\n\n"
                 f"Se añadirá la extensión {ext}.\n\n¿Continuar?"):
             return
         self.cancel.clear()
         self.trabajando = True
+        self.enviando_cola = desde_cola
         self.total = total
         self.last_t, self.last_done, self.vel = time.time(), 0, 0.0
         self._refrescar_botones()
-        cfg = {**self.cfg, "origen": origen, "destino": destino, "relevo": relevo}
+        cfg = {**self.cfg, "origen": items[0].origen, "destino": self._perfil("destino"), "relevo": relevo}
         # El hilo trabaja con los perfiles y las rutas que el usuario confirmó.
-        self.transferencia = Transferencia(cfg, src_dir, dst_dir, self.cancel, self.uiq.put, self.log)
+        self.transferencia = Transferencia(cfg, items[0].ruta, dst_dir, self.cancel, self.uiq.put, self.log)
         threading.Thread(target=self.transferencia.ejecutar, args=(items,), daemon=True).start()
 
     def cancelar(self):

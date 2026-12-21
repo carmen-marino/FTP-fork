@@ -11,6 +11,12 @@ Aplicación para Windows que transfiere archivos entre servidores FTP o FTPS exp
 
 En ambos paneles puedes crear y renombrar carpetas, y borrar archivos o carpetas vacías. En **Ajustes → Transferencias** puedes elegir la extensión que se añade al nombre. Déjala vacía para conservar el nombre original.
 
+Para llevar los ajustes a otro ordenador, usa **Ajustes → Importar y exportar**. El JSON guarda los perfiles y las preferencias. En el otro equipo, importa el archivo, revisa los ajustes e introduce las contraseñas que necesites antes de pulsar **Guardar ajustes**.
+
+### Enviar desde varias carpetas
+
+Selecciona archivos en **Origen** y pulsa **Añadir a la cola**. Repite desde otras carpetas o perfiles. Abre la carpeta final en **Destino** y pulsa **Cola (…) → Enviar cola…**. Puedes quitar entradas antes de confirmar. La cola utiliza un único destino por lote y se conserva mientras la aplicación esté abierta.
+
 ## Correo
 
 En **Ajustes → Correo**, configura el servidor SMTP, el puerto, la seguridad, el remitente y los destinatarios. Pulsa **Enviar correo de prueba** para comprobar la configuración. Para recibir un resumen de cada envío, marca **Avisar al terminar cada lote** y guarda los ajustes.
@@ -31,6 +37,7 @@ El equipo de origen sube el archivo a la cola. El intermediario lo entrega al de
 
 - [envio_ftp.py](envio_ftp.py) arranca la aplicación o el proceso del intermediario.
 - [interfaz.py](interfaz.py) y [ajustes_ui.py](ajustes_ui.py) contienen los paneles y formularios de Tkinter.
+- [cola_ui.py](cola_ui.py) muestra los archivos pendientes y permite revisar la cola antes del envío.
 - [configuracion.py](configuracion.py) guarda los ajustes y las rutas en `%LOCALAPPDATA%\EnvioFTP`. Las contraseñas se guardan en el Administrador de credenciales de Windows.
 - [cliente_ftp.py](cliente_ftp.py) gestiona las conexiones y los listados. [transferencias.py](transferencias.py) copia los archivos y coordina los reintentos y el resultado del lote.
 - [relevo.py](relevo.py) gestiona la cola FTP y [relevo_worker.py](relevo_worker.py) ejecuta el segundo tramo.
