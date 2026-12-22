@@ -4,18 +4,23 @@ import ftplib
 import posixpath
 import re
 import socket
+from contextlib import suppress
+
+from envioftp.constantes import PUERTO_FTP
+
+TIMEOUT_TRANSFERENCIA_S = 120
 
 
 def padre(ruta):
     return posixpath.dirname(ruta.rstrip("/")) or "/"
 
 
-def conectar(cfg, ruta=None, timeout=120):
+def conectar(cfg, ruta=None, timeout=TIMEOUT_TRANSFERENCIA_S):
     """Devuelve una sesión autenticada, en la carpeta solicitada y en modo binario."""
     ftp = ftplib.FTP_TLS() if cfg.get("tls") else ftplib.FTP()
     ftp.encoding = "utf-8"
     try:
-        ftp.connect(cfg["host"], int(cfg.get("port", 21)), timeout=timeout)
+        ftp.connect(cfg["host"], int(cfg.get("port", PUERTO_FTP)), timeout=timeout)
         ftp.login(cfg["user"], cfg.get("password", ""))
         if cfg.get("tls"):
             ftp.prot_p()
@@ -40,11 +45,9 @@ def cerrar(ftp):
         return
     try:
         ftp.quit()
-    except Exception:
-        try:
+    except ftplib.all_errors:
+        with suppress(OSError):
             ftp.close()
-        except Exception:
-            pass
 
 
 def listar_dir(ftp):

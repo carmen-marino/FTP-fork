@@ -4,6 +4,7 @@ from ftplib import error_perm
 import unittest
 from unittest.mock import Mock, call, patch
 
+from envioftp.eventos import DirectorioCargado, ErrorDirectorio, GestionTerminada, LoteTerminado
 from envioftp.ui.ajustes_ui import Ajustes
 from envioftp.ui.cola_ui import ColaEnvios
 from envioftp.configuracion import configuracion_vacia
@@ -68,14 +69,39 @@ class PanelesTests(unittest.TestCase):
             self.app.cfg["seleccion"]["origen"] = "destino"
             self.app._abrir_perfil("origen")
         actual = self.app.consultas["origen"]
-        self.app.uiq.put(("dir", "origen", anterior, "/anterior", [], []))
+        self.app.uiq.put(DirectorioCargado("origen", anterior, "/anterior", [], []))
         self.app.tick()
         self.assertIs(self.app.consultas["origen"], actual)
         self.assertFalse(self.app.cargado["origen"])
-        self.app.uiq.put(("dir", "origen", actual, "/nueva", [], []))
+        self.app.uiq.put(DirectorioCargado("origen", actual, "/nueva", [], []))
         self.app.tick()
         self.assertEqual(self.app.ruta["origen"], "/nueva")
         self.assertNotIn("origen", self.app.consultas)
+
+    def test_error_de_origen_con_destino_pendiente_permite_cambiar_perfiles(self):
+        self.app.ids = ["origen", "destino"]
+        with patch("envioftp.ui.interfaz.threading.Thread"):
+            self.app._abrir_perfil("origen")
+            self.app._abrir_perfil("destino")
+        consulta = self.app.consultas["origen"]
+        self.app.uiq.put(ErrorDirectorio("origen", consulta, "/", "Conexión rechazada"))
+        with patch.object(self.app, "log"):
+            self.app.tick()
+        self.assertTrue(self.app.btn_ajustes.instate(["!disabled"]))
+        self.assertTrue(self.app.selectores["origen"].instate(["!disabled"]))
+        self.assertTrue(self.app.selectores["destino"].instate(["!disabled"]))
+        self.assertTrue(self.app.btn_enviar.instate(["disabled"]))
+        self.assertEqual(set(self.app.consultas), {"destino"})
+
+    def test_fin_de_lote_libera_la_interfaz(self):
+        self.app.trabajando = True
+        self.app.transferencia = Mock(dst_dir="/destino")
+        self.app._refrescar_botones()
+        self.app.uiq.put(LoteTerminado("Fallo en el informe", []))
+        with patch("envioftp.ui.interfaz.messagebox.showinfo"), patch.object(self.app, "navegar"):
+            self.app.tick()
+        self.assertFalse(self.app.trabajando)
+        self.assertTrue(self.app.btn_ajustes.instate(["!disabled"]))
 
     def test_arrastre_multiple_a_subcarpeta(self):
         self.origen.selection_set("f:a.txt", "f:b.txt")
@@ -151,7 +177,7 @@ class PanelesTests(unittest.TestCase):
         ftp.quit.assert_called_once()
         self.assertEqual(
             self.app.uiq.get_nowait(),
-            ("gestion", "destino", "/destino", "/destino", ["entregas: 550 La carpeta no está vacía"]),
+            GestionTerminada("destino", "/destino", "/destino", ["entregas: 550 La carpeta no está vacía"]),
         )
 
     def test_carpetas_de_origen_activan_renombrar_y_eliminar(self):
@@ -176,7 +202,7 @@ class PanelesTests(unittest.TestCase):
         ftp.rename.assert_not_called()
         self.assertEqual(
             self.app.uiq.get_nowait(),
-            ("gestion", "origen", "/origen", "/origen", ["Ya existe «ocupado» en /origen."]),
+            GestionTerminada("origen", "/origen", "/origen", ["Ya existe «ocupado» en /origen."]),
         )
 
     def test_relevo_no_abre_sesion_ftp_al_destino_privado(self):

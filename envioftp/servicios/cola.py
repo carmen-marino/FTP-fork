@@ -4,7 +4,7 @@ from collections import Counter
 from dataclasses import replace
 from typing import Iterable
 
-from envioftp.modelos import ArchivoEnvio, PerfilFTP, ResultadoEnvio
+from envioftp.modelos import EstadoEnvio, ArchivoEnvio, PerfilFTP, ResultadoEnvio
 
 
 class Cola:
@@ -26,7 +26,7 @@ class Cola:
 
     def aplicar_resultados(self, resultados: Iterable[ResultadoEnvio]):
         for resultado in resultados:
-            if resultado.estado in ("OK", "PENDIENTE"):
+            if resultado.estado in (EstadoEnvio.OK, EstadoEnvio.PENDIENTE):
                 self.quitar(resultado.archivo.clave)
 
     def preparar(self, perfiles: dict[str, PerfilFTP]) -> list[ArchivoEnvio]:

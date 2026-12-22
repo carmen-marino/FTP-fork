@@ -8,15 +8,22 @@ import tkinter as tk
 from datetime import datetime
 from tkinter import messagebox, simpledialog, ttk
 
+from envioftp.constantes import EXTENSION_PREDETERMINADA
 from envioftp.ui.ajustes_ui import Ajustes
 from envioftp.ftp.archivos_ftp import Entrada, abrir_directorio, gestionar
 from envioftp.ftp.cliente_ftp import padre
 from envioftp.servicios.cola import Cola
 from envioftp.ui.cola_ui import ColaEnvios
 from envioftp.configuracion import LADOS, LOG_PATH, guardar_rutas, leer_rutas
+from envioftp.eventos import (
+    DirectorioCargado, ErrorDirectorio, EstadoArchivo, Evento, GestionTerminada, LoteTerminado, Registro,
+)
 from envioftp.formatos import fmt_dur, fmt_size
 from envioftp.modelos import ArchivoEnvio
 from envioftp.servicios.transferencias import Transferencia
+
+
+REFRESCO_MS = 300
 
 
 class App(tk.Tk):
@@ -36,13 +43,13 @@ class App(tk.Tk):
         self.cerrar_al_terminar = False
         self.consultas = {}  # Identificador de la consulta vigente por panel.
         # Los hilos de FTP y transferencia dejan sus mensajes en esta cola.
-        self.uiq = queue.Queue()
+        self.uiq: queue.Queue[Evento] = queue.Queue()
         self.sizes = {}
         self.cola_envios = Cola()
         self.enviando_cola = False
         self.transferencia = None
         self.total = 0
-        self.last_t = time.time()
+        self.last_t = time.monotonic()
         self.last_done = 0
         self.vel = 0.0
         self.rutas_guardadas = leer_rutas()
@@ -56,7 +63,7 @@ class App(tk.Tk):
         self.fila_destino = ""
         self._construir()
         self.protocol("WM_DELETE_WINDOW", self.al_cerrar)
-        self.after(300, self.tick)
+        self.after(REFRESCO_MS, self.tick)
 
         self._cargar_perfiles()
         if not self.cfg["conexiones"]:
@@ -144,7 +151,7 @@ class App(tk.Tk):
         self._abrir_perfil(lado)
 
     def abrir_ajustes(self):
-        if self.trabajando or self.gestionando:
+        if not self._libre():
             return
         anteriores = {lado: (self.cfg["seleccion"].get(lado), self._perfil(lado)) for lado in LADOS}
         relevo_anterior = self._en_relevo()
@@ -254,13 +261,13 @@ class App(tk.Tk):
 
     def log(self, texto):
         linea = f"[{datetime.now():%H:%M:%S}] {texto}"
-        self.uiq.put(("log", linea))
+        self.uiq.put(Registro(linea))
         try:
             LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
             with open(LOG_PATH, "a", encoding="utf-8") as f:
                 f.write(f"{datetime.now():%Y-%m-%d} {linea}\n")
-        except Exception:
-            pass
+        except (OSError, UnicodeError) as error:
+            self.uiq.put(Registro(f"No se pudo escribir el registro: {error}"))
 
     def _log_ui(self, linea):
         self.txt.configure(state="normal")
@@ -268,30 +275,38 @@ class App(tk.Tk):
         self.txt.see("end")
         self.txt.configure(state="disabled")
 
+    def _libre(self):
+        return not self.trabajando and not self.gestionando
+
+    def _panel_disponible(self, lado):
+        return self._libre() and lado not in self.consultas and self.cargado[lado]
+
+    def _puede_navegar(self, lado):
+        return self._libre() and lado not in self.consultas and self._perfil_navegable(lado) is not None
+
+    def _puede_gestionar(self, lado):
+        return self._panel_disponible(lado) and self._perfil_navegable(lado) is not None
+
     def _refrescar_botones(self):
-        # Consultar un listado solo bloquea las acciones que dependen de ese panel.
-        libre = not self.trabajando and not self.gestionando
-        navegables = {lado: self._perfil_navegable(lado) for lado in LADOS}
+        libre = self._libre()
         for lado in LADOS:
             remoto = lado == "destino" and self._en_relevo()
             self.selectores[lado].configure(state="readonly" if libre and self.ids and not remoto else "disabled")
+            estado = "normal" if self._puede_navegar(lado) else "disabled"
             for control in self.nav_controles[lado]:
-                control.configure(state="normal" if libre and lado not in self.consultas and navegables[lado] else "disabled")
+                control.configure(state=estado)
             self._refrescar_gestion(lado)
         self.btn_ajustes.configure(state="normal" if libre else "disabled")
-        self.btn_todo.configure(state="normal" if libre and "origen" not in self.consultas and self.cargado["origen"] else "disabled")
-        self.btn_actualizar.configure(state="normal" if libre and any(navegables[l] and l not in self.consultas for l in LADOS) else "disabled")
-        self.btn_encolar.configure(state="normal" if libre and "origen" not in self.consultas and self.cargado["origen"] else "disabled")
+        origen = "normal" if self._panel_disponible("origen") else "disabled"
+        self.btn_todo.configure(state=origen)
+        self.btn_encolar.configure(state=origen)
+        actualizar = any(self._puede_navegar(lado) for lado in LADOS)
+        self.btn_actualizar.configure(state="normal" if actualizar else "disabled")
         self.btn_cola.configure(
             text=f"Cola ({len(self.cola_envios)})…", state="normal" if libre and self.cola_envios else "disabled",
         )
         self.btn_enviar.configure(state="normal" if self._puede_enviar() else "disabled")
         self.btn_cancel.configure(state="normal" if self.trabajando else "disabled")
-
-    def _puede_gestionar(self, lado):
-        if lado == "destino" and self._en_relevo():
-            return False
-        return not self.trabajando and not self.gestionando and lado not in self.consultas and self.cargado[lado] and self._perfil(lado) is not None
 
     def _refrescar_gestion(self, lado):
         crear, renombrar, eliminar = self.botones_gestion[lado]
@@ -359,11 +374,15 @@ class App(tk.Tk):
 
     def _gestion_worker(self, lado, perfil, ruta, accion, filas, nombre):
         """Abre la carpeta remota y envía a la interfaz el resultado de la operación."""
-        entradas = [Entrada(fila[2:], fila.startswith("d:")) for fila in filas]
-        abrir, errores = gestionar(
-            perfil, ruta, accion, entradas, nombre, lambda texto: self.log(f"{lado.capitalize()}: {texto}"),
-        )
-        self.uiq.put(("gestion", lado, ruta, abrir, errores))
+        try:
+            entradas = [Entrada(fila[2:], fila.startswith("d:")) for fila in filas]
+            abrir, errores = gestionar(
+                perfil, ruta, accion, entradas, nombre, lambda texto: self.log(f"{lado.capitalize()}: {texto}"),
+            )
+        except Exception as error:
+            # El hilo debe liberar la interfaz incluso si falla el servicio.
+            abrir, errores = ruta, [f"{type(error).__name__}: {error}"]
+        self.uiq.put(GestionTerminada(lado, ruta, abrir, errores))
 
     # ---- navegación
     def _perfil_navegable(self, lado):
@@ -372,16 +391,14 @@ class App(tk.Tk):
         return self._perfil(lado)
 
     def actualizar_vista(self):
-        if self.trabajando or self.gestionando:
-            return
         for lado in LADOS:
-            if lado not in self.consultas and self._perfil_navegable(lado):
+            if self._puede_navegar(lado):
                 self.navegar(lado, self.ruta[lado])
 
     def navegar(self, lado, ruta, alt=None):
-        perfil = self._perfil_navegable(lado)
-        if self.trabajando or self.gestionando or lado in self.consultas or perfil is None:
+        if not self._puede_navegar(lado):
             return
+        perfil = self._perfil(lado)
         ruta = (ruta or "/").strip() or "/"
         consulta = object()
         self.consultas[lado] = consulta
@@ -392,15 +409,15 @@ class App(tk.Tk):
         """Obtiene el listado en segundo plano y publica la ruta real del servidor."""
         try:
             real, dirs, files = abrir_directorio(perfil, ruta, alt)
-            self.uiq.put(("dir", lado, consulta, real, dirs, files))
+            self.uiq.put(DirectorioCargado(lado, consulta, real, dirs, files))
         except Exception as e:
-            self.uiq.put(("direrror", lado, consulta, ruta, str(e)))
+            self.uiq.put(ErrorDirectorio(lado, consulta, ruta, str(e)))
 
     def subir(self, lado):
         self.navegar(lado, padre(self.ruta[lado]))
 
     def doble_click(self, lado, ev):
-        if self.trabajando or self.gestionando:
+        if not self._puede_navegar(lado):
             return
         iid = self.trees[lado].identify_row(ev.y)
         if iid == "up":
@@ -443,7 +460,7 @@ class App(tk.Tk):
         t.selection_set([i for i in t.get_children() if i.startswith("f:")])
 
     def _puede_enviar(self):
-        return not self.trabajando and not self.gestionando and not self.consultas and all(self.cargado.values())
+        return all(self._panel_disponible(lado) for lado in LADOS)
 
     def _preparar_arrastre(self, evento):
         self._limpiar_arrastre()
@@ -526,77 +543,86 @@ class App(tk.Tk):
 
     # ---- bucle de refresco de la interfaz
     def tick(self):
-        """Procesa los mensajes y actualiza los widgets desde el hilo de Tkinter."""
-        try:
-            while True:
-                m = self.uiq.get_nowait()
-                if m[0] == "log":
-                    self._log_ui(m[1])
-                elif m[0] in ("dir", "direrror"):
-                    _, lado, consulta, *datos = m
-                    if self.consultas.get(lado) is not consulta:
-                        continue  # El usuario cambió de perfil mientras esperaba.
-                    del self.consultas[lado]
-                    if m[0] == "dir":
-                        self._llenar(lado, *datos)
-                    else:
-                        ruta, error = datos
-                        self.vars[lado].set(self.ruta[lado])
-                        self.log(f"ERROR al abrir '{ruta}' en {lado}: {error}")
-                    self._refrescar_botones()
-                elif m[0] == "estado":
-                    _, archivo, estado = m
-                    if (archivo.perfil_id, archivo.ruta) == (
-                        self.cfg["seleccion"].get("origen"), self.ruta["origen"],
-                    ):
-                        t = self.trees["origen"]
-                        if t.exists("f:" + archivo.nombre):
-                            t.set("f:" + archivo.nombre, "estado", estado)
-                elif m[0] == "fin":
-                    self.trabajando = False
-                    if self.enviando_cola:
-                        self.cola_envios.aplicar_resultados(m[2])
-                        self.enviando_cola = False
-                    if self.cerrar_al_terminar:
-                        self.destroy()
-                        return
-                    self._refrescar_botones()
-                    self.pb_file["value"] = 0
-                    messagebox.showinfo("Envío terminado", m[1])
-                    self.navegar("destino", self.transferencia.dst_dir)
-                elif m[0] == "gestion":
-                    _, lado, ruta, abrir, errores = m
-                    for error in errores:
-                        self.log(f"ERROR en {lado}: {error}")
-                    if self.cerrar_al_terminar:
-                        self.destroy()
-                        return
-                    self.gestionando = False
-                    self._refrescar_botones()
-                    if errores:
-                        messagebox.showwarning(f"Gestión de {lado}", "\n".join(errores[:5]), parent=self)
-                    self.navegar(lado, abrir, alt=ruta)
-        except queue.Empty:
-            pass
-
+        """Consume los eventos pendientes en el hilo de Tkinter."""
+        while True:
+            try:
+                evento = self.uiq.get_nowait()
+            except queue.Empty:
+                break
+            if self.cerrar_al_terminar and isinstance(evento, (GestionTerminada, LoteTerminado)):
+                self.destroy()
+                return
+            self._procesar_evento(evento)
         if self.trabajando:
-            p = self.transferencia.progreso
-            n_act, n_tot = self.transferencia.idx
-            self.pb_file["value"] = 100 * p.enviados / (p.tam or 1)
-            total_done = self.transferencia.hecho_previo + p.enviados
-            self.pb_total["value"] = 100 * total_done / (self.total or 1)
-            ahora = time.time()
-            if ahora - self.last_t >= 1:
-                self.vel = max(0.0, (total_done - self.last_done) / (ahora - self.last_t))
-                self.last_t, self.last_done = ahora, total_done
-            eta = (self.total - total_done) / self.vel if self.vel > 0 else 0
-            self.lbl_file.configure(text=f"Archivo {n_act}/{n_tot}: {p.nombre}  "
-                                         f"({fmt_size(p.enviados)} / {fmt_size(p.tam)})"
-                                         + (f" · {self.transferencia.etapa}" if self.transferencia.etapa else ""))
-            self.lbl_total.configure(text=f"Total: {fmt_size(total_done)} / {fmt_size(self.total)}   "
-                                          f"{fmt_size(self.vel)}/s   "
-                                          f"Restante: {fmt_dur(eta) if eta else '—'}")
-        self.after(300, self.tick)
+            self._actualizar_progreso()
+        self.after(REFRESCO_MS, self.tick)
+
+    def _procesar_evento(self, evento: Evento):
+        if isinstance(evento, Registro):
+            self._log_ui(evento.linea)
+        elif isinstance(evento, (DirectorioCargado, ErrorDirectorio)):
+            self._terminar_consulta(evento)
+        elif isinstance(evento, EstadoArchivo):
+            archivo = evento.archivo
+            if (archivo.perfil_id, archivo.ruta) == (self.cfg["seleccion"].get("origen"), self.ruta["origen"]):
+                arbol = self.trees["origen"]
+                fila = "f:" + archivo.nombre
+                if arbol.exists(fila):
+                    arbol.set(fila, "estado", evento.texto)
+        elif isinstance(evento, LoteTerminado):
+            self._terminar_lote(evento)
+        elif isinstance(evento, GestionTerminada):
+            self._terminar_gestion(evento)
+
+    def _terminar_consulta(self, evento: DirectorioCargado | ErrorDirectorio):
+        lado = evento.lado
+        if self.consultas.get(lado) is not evento.consulta:
+            return  # El usuario cambió de perfil mientras esperaba.
+        del self.consultas[lado]
+        if isinstance(evento, DirectorioCargado):
+            self._llenar(lado, evento.ruta, evento.carpetas, evento.archivos)
+        else:
+            self.vars[lado].set(self.ruta[lado])
+            self.log(f"ERROR al abrir '{evento.ruta}' en {lado}: {evento.error}")
+        self._refrescar_botones()
+
+    def _terminar_lote(self, evento: LoteTerminado):
+        self.trabajando = False
+        if self.enviando_cola:
+            self.cola_envios.aplicar_resultados(evento.resultados)
+            self.enviando_cola = False
+        self._refrescar_botones()
+        self.pb_file["value"] = 0
+        messagebox.showinfo("Envío terminado", evento.resumen)
+        self.navegar("destino", self.transferencia.dst_dir)
+
+    def _terminar_gestion(self, evento: GestionTerminada):
+        self.gestionando = False
+        self._refrescar_botones()
+        for error in evento.errores:
+            self.log(f"ERROR en {evento.lado}: {error}")
+        if evento.errores:
+            messagebox.showwarning(f"Gestión de {evento.lado}", "\n".join(evento.errores[:5]), parent=self)
+        self.navegar(evento.lado, evento.abrir, alt=evento.ruta)
+
+    def _actualizar_progreso(self):
+        p = self.transferencia.progreso
+        n_act, n_tot = self.transferencia.idx
+        self.pb_file["value"] = 100 * p.enviados / (p.tam or 1)
+        total_done = self.transferencia.hecho_previo + p.enviados
+        self.pb_total["value"] = 100 * total_done / (self.total or 1)
+        ahora = time.monotonic()
+        if ahora - self.last_t >= 1:
+            self.vel = max(0.0, (total_done - self.last_done) / (ahora - self.last_t))
+            self.last_t, self.last_done = ahora, total_done
+        eta = (self.total - total_done) / self.vel if self.vel > 0 else 0
+        self.lbl_file.configure(text=f"Archivo {n_act}/{n_tot}: {p.nombre}  "
+                                     f"({fmt_size(p.enviados)} / {fmt_size(p.tam)})"
+                                     + (f" · {self.transferencia.etapa}" if self.transferencia.etapa else ""))
+        self.lbl_total.configure(text=f"Total: {fmt_size(total_done)} / {fmt_size(self.total)}   "
+                                      f"{fmt_size(self.vel)}/s   "
+                                      f"Restante: {fmt_dur(eta) if eta else '—'}")
+
 
     # ---- envío
     def enviar_click(self):
@@ -616,7 +642,7 @@ class App(tk.Tk):
         ]
 
     def encolar_seleccion(self):
-        if self.trabajando or self.gestionando or "origen" in self.consultas or not self.cargado["origen"]:
+        if not self._panel_disponible("origen"):
             return
         archivos = self._archivos_de_origen(self.trees["origen"].selection())
         if not archivos:
@@ -626,10 +652,10 @@ class App(tk.Tk):
         self._refrescar_botones()
 
     def abrir_cola(self):
-        if self.trabajando or self.gestionando:
+        if not self._libre():
             return
         ruta = self.ruta["destino"]
-        destino = self._ruta_de_entrega(ruta) if self.cargado["destino"] and "destino" not in self.consultas else ""
+        destino = self._ruta_de_entrega(ruta) if self._panel_disponible("destino") else ""
         ventana = ColaEnvios(self, self.cola_envios, destino)
         self.wait_window(ventana)
         self._refrescar_botones()
@@ -637,7 +663,7 @@ class App(tk.Tk):
             self._enviar_cola(ruta)
 
     def _enviar_cola(self, ruta):
-        if self.trabajando or self.gestionando or "destino" in self.consultas or not self.cargado["destino"] or not self.cola_envios:
+        if not self._panel_disponible("destino") or not self.cola_envios:
             return
         try:
             items = self.cola_envios.preparar(self.cfg["conexiones"])
@@ -658,7 +684,7 @@ class App(tk.Tk):
                                              "(Las carpetas no se envían: entra en ellas con doble clic.)")
             return
         total = sum(archivo.tam for archivo in items)
-        ext = self.cfg.get("extension", ".mxf")
+        ext = self.cfg.get("extension", EXTENSION_PREDETERMINADA)
         fuentes = list(dict.fromkeys(f"{a.origen['nombre']} ({a.origen['host']})  {a.ruta}" for a in items))
         desde = "\n".join(fuentes[:5])
         if len(fuentes) > 5:
@@ -681,11 +707,11 @@ class App(tk.Tk):
         self.trabajando = True
         self.enviando_cola = desde_cola
         self.total = total
-        self.last_t, self.last_done, self.vel = time.time(), 0, 0.0
+        self.last_t, self.last_done, self.vel = time.monotonic(), 0, 0.0
         self._refrescar_botones()
-        cfg = {**self.cfg, "origen": items[0].origen, "destino": self._perfil("destino"), "relevo": relevo}
+        cfg = {**self.cfg, "destino": self._perfil("destino"), "relevo": relevo}
         # El hilo trabaja con los perfiles y las rutas que el usuario confirmó.
-        self.transferencia = Transferencia(cfg, items[0].ruta, dst_dir, self.cancel, self.uiq.put, self.log)
+        self.transferencia = Transferencia(cfg, dst_dir, self.cancel, self.uiq.put, self.log)
         threading.Thread(target=self.transferencia.ejecutar, args=(items,), daemon=True).start()
 
     def cancelar(self):

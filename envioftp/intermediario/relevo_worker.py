@@ -15,6 +15,7 @@ from envioftp.intermediario.relevo import (
     INTERVALO, SOLICITUD, abrir_cola, artefacto, leer_json,
     publicar_json,
 )
+from envioftp.modelos import EstadoEnvio
 from envioftp.validacion import nombre_final, ruta_relativa
 
 
@@ -29,7 +30,7 @@ def _borrar(ftp, nombre):
 
 def _finalizar(ftp, id_envio, resultado):
     # Mantiene los datos de las entregas fallidas y retira los de las completadas o canceladas.
-    if resultado.get("estado") in ("ok", "cancelado"):
+    if resultado.get("estado") in (EstadoEnvio.OK, EstadoEnvio.CANCELADO):
         _borrar(ftp, artefacto(id_envio, "datos"))
     _borrar(ftp, artefacto(id_envio, "cancelar.json"))
     _borrar(ftp, artefacto(id_envio, "solicitud.json"))
@@ -111,7 +112,7 @@ def procesar_cola(perfil, destinos, intentos, log):
                 try:
                     solicitud = leer_json(ftp, artefacto(id_envio, "solicitud.json"))
                 except ValueError as error:
-                    resultado = {"estado": "error", "detalle": str(error)}
+                    resultado = {"estado": EstadoEnvio.ERROR, "detalle": str(error)}
                     publicar_json(ftp, respuesta, resultado)
                     _finalizar(ftp, id_envio, resultado)
                     continue
@@ -119,11 +120,11 @@ def procesar_cola(perfil, destinos, intentos, log):
                 continue
             try:
                 _entregar(perfil, id_envio, solicitud, destinos, intentos, log)
-                resultado = {"estado": "ok"}
+                resultado = {"estado": EstadoEnvio.OK}
             except InterruptedError as error:
-                resultado = {"estado": "cancelado", "detalle": str(error)}
+                resultado = {"estado": EstadoEnvio.CANCELADO, "detalle": str(error)}
             except (ValueError, KeyError, TypeError, RuntimeError, YaExiste, ftplib.Error) as error:
-                resultado = {"estado": "error", "detalle": str(error)}
+                resultado = {"estado": EstadoEnvio.ERROR, "detalle": str(error)}
             with abrir_cola(perfil) as ftp:
                 # Deja el resultado disponible para el cliente antes de retirar la solicitud.
                 publicar_json(ftp, respuesta, resultado)

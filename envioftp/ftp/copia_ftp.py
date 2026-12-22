@@ -10,6 +10,7 @@ from envioftp.formatos import fmt_size
 from envioftp.modelos import PerfilFTP, ProgresoCopia
 
 BLOCK = 1024 * 1024
+ESPERA_REINTENTO_S = 10
 
 
 class YaExiste(Exception):
@@ -134,7 +135,6 @@ class MotorCopiaFTP:
                         pipe.abort.set()
                         th.join(timeout=30)
 
-                # verificar y renombrar
                 n = dst.size(tmp)
                 if n != size:
                     raise RuntimeError(f"Tamaño en destino ({n}) distinto del origen ({size})")
@@ -144,9 +144,9 @@ class MotorCopiaFTP:
                     raise YaExiste(f"{final} ya existe en el destino (no se sobrescribe)")
                 dst.rename(tmp, final)
                 return
-            except YaExiste:
+            except (YaExiste, InterruptedError):
                 raise
-            except Exception as e:
+            except (ftplib.Error, OSError, EOFError, RuntimeError) as e:
                 if self.cancel.is_set():
                     raise InterruptedError("Cancelado")
                 ultimo = e
@@ -154,6 +154,6 @@ class MotorCopiaFTP:
             finally:
                 cerrar(src)
                 cerrar(dst)
-            if intento < intentos and self.cancel.wait(10):
+            if intento < intentos and self.cancel.wait(ESPERA_REINTENTO_S):
                 raise InterruptedError("Cancelado")
         raise RuntimeError(f"Falló tras {intentos} intentos: {ultimo}")

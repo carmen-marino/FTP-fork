@@ -7,6 +7,7 @@ from copy import deepcopy
 from pathlib import Path
 from uuid import uuid4
 
+from envioftp.constantes import EXTENSION_PREDETERMINADA, INTENTOS_TRANSFERENCIA, PUERTO_FTP, PUERTO_SMTP
 from envioftp.validacion import ruta_relativa
 
 LADOS = ("origen", "destino")
@@ -23,10 +24,10 @@ def configuracion_vacia():
     return {
         "conexiones": {},
         "seleccion": {},
-        "extension": ".mxf",
-        "reintentos": 5,
+        "extension": EXTENSION_PREDETERMINADA,
+        "reintentos": INTENTOS_TRANSFERENCIA,
         "relevo": {"activo": False, "perfil": "", "destino": "", "ruta": "", "espera": 120},
-        "smtp": {"activo": False, "port": 587, "modo": "starttls", "to": []},
+        "smtp": {"activo": False, "port": PUERTO_SMTP, "modo": "starttls", "to": []},
     }
 
 
@@ -157,7 +158,7 @@ def _configuracion_portatil(datos):
     resultado = configuracion_vacia()
     perfiles = resultado["conexiones"]
     nombres = set()
-    campos_ftp = {"nombre": "", "host": "", "port": 21, "user": "", "ruta": "/", "tls": False}
+    campos_ftp = {"nombre": "", "host": "", "port": PUERTO_FTP, "user": "", "ruta": "/", "tls": False}
     for clave, origen in datos["conexiones"].items():
         if not clave.strip() or any(ord(caracter) < 32 for caracter in clave):
             raise ValueError("El identificador de un perfil FTP no es válido.")
@@ -180,7 +181,7 @@ def _configuracion_portatil(datos):
     resultado["smtp"] = _incorporar_password(validar_smtp(correo), smtp)
     relevo = _campos_portatiles(datos.get("relevo", {}), resultado["relevo"], "Intermediario")
     resultado["relevo"] = validar_relevo(relevo, perfiles)
-    transferencias = _campos_portatiles(datos, {"extension": ".mxf", "reintentos": 5}, "Transferencias")
+    transferencias = _campos_portatiles(datos, {"extension": EXTENSION_PREDETERMINADA, "reintentos": INTENTOS_TRANSFERENCIA}, "Transferencias")
     resultado.update(validar_transferencias(transferencias))
     return resultado
 

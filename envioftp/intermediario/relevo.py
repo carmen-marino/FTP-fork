@@ -12,6 +12,8 @@ from envioftp.ftp.cliente_ftp import cerrar, conectar, existe
 from envioftp.validacion import nombre_final, ruta_relativa
 
 INTERVALO = 2
+TIMEOUT_COLA_S = 10
+ESPERA_CANCELACION_S = 15
 LIMITE_JSON = 64 * 1024
 SOLICITUD = re.compile(r"envioftp-([a-f0-9]{32})\.solicitud\.json")
 
@@ -26,7 +28,7 @@ def artefacto(id_envio, sufijo):
 
 @contextmanager
 def abrir_cola(perfil):
-    ftp = conectar(perfil, timeout=10)
+    ftp = conectar(perfil, timeout=TIMEOUT_COLA_S)
     try:
         yield ftp
     finally:
@@ -100,7 +102,7 @@ def esperar_resultado(perfil, id_envio, cancel, espera):
     while True:
         if cancel.is_set() and limite_cancelacion is None:
             # La cancelación tiene su propio plazo para recibir una respuesta del intermediario.
-            limite_cancelacion = time.monotonic() + 15
+            limite_cancelacion = time.monotonic() + ESPERA_CANCELACION_S
         try:
             with abrir_cola(perfil) as ftp:
                 resultado = leer_json(ftp, artefacto(id_envio, "resultado.json"))

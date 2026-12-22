@@ -29,5 +29,5 @@ def enviar_correo(cfg, asunto, cuerpo, timeout=60):
     finally:
         try:
             s.quit()
-        except Exception:
+        except OSError:
             s.close()

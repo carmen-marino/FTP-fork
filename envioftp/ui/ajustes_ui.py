@@ -8,6 +8,7 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 from uuid import uuid4
 
+from envioftp.constantes import PUERTO_FTP
 from envioftp.ftp.cliente_ftp import cerrar, conectar, listar_dir
 from envioftp.configuracion import validar_conexion, validar_relevo, validar_smtp, validar_transferencias
 from envioftp.servicios.notificaciones import enviar_correo
@@ -41,6 +42,9 @@ def _valores(variables):
     }
 
 
+INTERVALO_PRUEBA_MS = 100
+
+
 def _probar(ventana, boton, estado, funcion):
     # La prueba de red se ejecuta en otro hilo. Tkinter consulta el resultado por su cola.
     resultado = queue.Queue()
@@ -62,13 +66,13 @@ def _probar(ventana, boton, estado, funcion):
         try:
             mensaje = resultado.get_nowait()
         except queue.Empty:
-            reloj.after(100, comprobar)
+            reloj.after(INTERVALO_PRUEBA_MS, comprobar)
         else:
             boton.state(["!disabled"])
             estado.set(mensaje)
 
     threading.Thread(target=trabajo, daemon=True).start()
-    reloj.after(100, comprobar)
+    reloj.after(INTERVALO_PRUEBA_MS, comprobar)
 
 
 class EditorConexion(tk.Toplevel):
@@ -81,7 +85,7 @@ class EditorConexion(tk.Toplevel):
         self.minsize(460, 320)
         self.resultado = None
         self.nombres_ocupados = nombres_ocupados
-        self.datos = {"port": 21, "ruta": "/", "tls": False, **datos}
+        self.datos = {"port": PUERTO_FTP, "ruta": "/", "tls": False, **datos}
         panel = ttk.Frame(self, padding=12)
         panel.pack(fill="both", expand=True)
         self.vars = _campos(panel, self.datos, (

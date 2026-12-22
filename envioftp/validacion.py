@@ -3,6 +3,8 @@
 
 def ruta_relativa(ruta):
     """Normaliza una ruta relativa para enviarla al intermediario."""
+    if not isinstance(ruta, str):
+        raise ValueError("La ruta debe ser texto.")
     ruta = ruta.strip()
     if ruta in ("", "."):
         return ""

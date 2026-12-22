@@ -7,6 +7,9 @@ from dataclasses import dataclass
 from envioftp.ftp.cliente_ftp import cerrar, conectar, listar_dir
 from envioftp.modelos import PerfilFTP
 
+TIMEOUT_NAVEGACION_S = 12
+TIMEOUT_GESTION_S = 30
+
 
 @dataclass(frozen=True)
 class Entrada:
@@ -16,11 +19,11 @@ class Entrada:
 
 def abrir_directorio(perfil: PerfilFTP, ruta: str, alternativa: str | None = None):
     try:
-        ftp = conectar(perfil, ruta, timeout=12)
+        ftp = conectar(perfil, ruta, timeout=TIMEOUT_NAVEGACION_S)
     except ftplib.error_perm:
         if not alternativa or alternativa == ruta:
             raise
-        ftp = conectar(perfil, alternativa, timeout=12)
+        ftp = conectar(perfil, alternativa, timeout=TIMEOUT_NAVEGACION_S)
     try:
         return ftp.pwd(), *listar_dir(ftp)
     finally:
@@ -33,7 +36,7 @@ def gestionar(perfil: PerfilFTP, ruta: str, accion: str, entradas: list[Entrada]
     errores = []
     abrir = ruta
     try:
-        ftp = conectar(perfil, ruta, timeout=30)
+        ftp = conectar(perfil, ruta, timeout=TIMEOUT_GESTION_S)
         # Comprueba la carpeta actual antes de modificar entradas remotas.
         if ftp.pwd() != ruta:
             raise ValueError("El servidor abrió una carpeta distinta de la seleccionada.")
@@ -56,11 +59,11 @@ def gestionar(perfil: PerfilFTP, ruta: str, accion: str, entradas: list[Entrada]
                 borrar = ftp.rmd if elemento.carpeta else ftp.delete
                 try:
                     borrar(entrada)
-                except Exception as error:
+                except ftplib.all_errors as error:
                     errores.append(f"{entrada}: {error}")
                 else:
                     log(f"eliminado de {ruta}: {entrada}")
-    except Exception as error:
+    except (ftplib.Error, OSError, EOFError, ValueError) as error:
         errores.append(str(error))
     finally:
         cerrar(ftp)

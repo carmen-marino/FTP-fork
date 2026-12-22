@@ -58,7 +58,7 @@ El código se agrupa en [envioftp/](envioftp/). Los módulos compartidos y la co
 - [relevo.py](envioftp/intermediario/relevo.py) gestiona la cola FTP y [relevo_worker.py](envioftp/intermediario/relevo_worker.py) ejecuta el segundo tramo.
 - [notificaciones.py](envioftp/servicios/notificaciones.py) envía los mensajes por SMTP.
 
-Las operaciones FTP se ejecutan en segundo plano. La interfaz recibe los resultados por una cola y actualiza la pantalla.
+Las operaciones FTP se ejecutan en segundo plano. La interfaz recibe [eventos tipados](envioftp/eventos.py) por una cola. Cada panel identifica su consulta vigente para ignorar respuestas de perfiles anteriores. Los valores predeterminados que comparten varios módulos se definen en [constantes.py](envioftp/constantes.py).
 
 ## Desarrollo
 

@@ -1,7 +1,8 @@
 """Datos compartidos por la cola, la copia y los informes."""
 
 from dataclasses import dataclass, field
-from typing import NamedTuple, NotRequired, TypedDict
+from enum import StrEnum
+from typing import NotRequired, TypedDict
 
 
 class PerfilFTP(TypedDict):
@@ -31,9 +32,19 @@ class ArchivoEnvio:
         return f"{self.origen.get('nombre', self.origen['host'])} · {self.ruta.rstrip('/')}/{self.nombre}"
 
 
-class ResultadoEnvio(NamedTuple):
+class EstadoEnvio(StrEnum):
+    """Los valores coinciden con el protocolo JSON del intermediario."""
+
+    OK = "ok"
+    ERROR = "error"
+    CANCELADO = "cancelado"
+    PENDIENTE = "pendiente"
+
+
+@dataclass(frozen=True)
+class ResultadoEnvio:
     archivo: ArchivoEnvio
-    estado: str
+    estado: EstadoEnvio
     detalle: str
 
 

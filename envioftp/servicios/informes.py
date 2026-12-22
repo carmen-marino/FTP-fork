@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from envioftp.formatos import fmt_size
-from envioftp.modelos import ResultadoEnvio
+from envioftp.modelos import EstadoEnvio, ResultadoEnvio
 
 
 @dataclass(frozen=True)
@@ -18,10 +18,10 @@ class Informe:
 
 def preparar_informe(resultados: list[ResultadoEnvio], inicio: datetime, fin: datetime,
                      destino: str, ruta: str, extension: str, intermediario: str | None = None) -> Informe:
-    ok = [r for r in resultados if r.estado == "OK"]
-    err = [r for r in resultados if r.estado == "ERROR"]
-    canc = [r for r in resultados if r.estado == "CANCELADO"]
-    pendientes = [r for r in resultados if r.estado == "PENDIENTE"]
+    ok = [r for r in resultados if r.estado == EstadoEnvio.OK]
+    err = [r for r in resultados if r.estado == EstadoEnvio.ERROR]
+    canc = [r for r in resultados if r.estado == EstadoEnvio.CANCELADO]
+    pendientes = [r for r in resultados if r.estado == EstadoEnvio.PENDIENTE]
 
     lineas = [f"Operador: {getpass.getuser()}  (equipo: {socket.gethostname()})",
               f"Inicio: {inicio:%d/%m/%Y %H:%M:%S}",
@@ -32,16 +32,16 @@ def preparar_informe(resultados: list[ResultadoEnvio], inicio: datetime, fin: da
     lineas.append("")
     lineas.append(f"Enviados correctamente ({len(ok)}):")
     lineas += [
-        f"  - {archivo.referencia} → {archivo.nombre}{extension} ({fmt_size(archivo.tam)}, {duracion})"
-        for archivo, _, duracion in ok
+        f"  - {r.archivo.referencia} → {r.archivo.nombre}{extension} ({fmt_size(r.archivo.tam)}, {r.detalle})"
+        for r in ok
     ] or ["  (ninguno)"]
     if err:
-        lineas += ["", f"Con error ({len(err)}):"] + [f"  - {a.referencia}: {detalle}" for a, _, detalle in err]
+        lineas += ["", f"Con error ({len(err)}):"] + [f"  - {r.archivo.referencia}: {r.detalle}" for r in err]
     if canc:
-        lineas += ["", f"Cancelados ({len(canc)}):"] + [f"  - {a.referencia}" for a, _, _ in canc]
+        lineas += ["", f"Cancelados ({len(canc)}):"] + [f"  - {r.archivo.referencia}" for r in canc]
     if pendientes:
         lineas += ["", f"Pendientes ({len(pendientes)}):"] + [
-            f"  - {a.referencia}: {detalle}" for a, _, detalle in pendientes
+            f"  - {r.archivo.referencia}: {r.detalle}" for r in pendientes
         ]
     cuerpo = "\n".join(lineas)
 
