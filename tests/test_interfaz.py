@@ -4,15 +4,16 @@ from ftplib import error_perm
 import unittest
 from unittest.mock import Mock, call, patch
 
-from ajustes_ui import Ajustes
-from configuracion import configuracion_vacia
-from interfaz import App
+from envioftp.ui.ajustes_ui import Ajustes
+from envioftp.ui.cola_ui import ColaEnvios
+from envioftp.configuracion import configuracion_vacia
+from envioftp.ui.interfaz import App
 
 
 class PanelesTests(unittest.TestCase):
     def setUp(self):
-        self.enterContext(patch("interfaz.leer_rutas", return_value={}))
-        self.enterContext(patch("interfaz.guardar_rutas"))
+        self.enterContext(patch("envioftp.ui.interfaz.leer_rutas", return_value={}))
+        self.enterContext(patch("envioftp.ui.interfaz.guardar_rutas"))
         self.enterContext(patch.object(App, "abrir_ajustes"))
         self.app = App(configuracion_vacia(), None)
         self.addCleanup(self._cerrar)
@@ -48,6 +49,33 @@ class PanelesTests(unittest.TestCase):
             self.origen.event_generate(
                 evento, x=x - self.origen.winfo_rootx(), y=y - self.origen.winfo_rooty(), rootx=x, rooty=y,
             )
+
+    def test_destino_pendiente_no_bloquea_ajustes_ni_origen(self):
+        self.app.ids = ["origen", "destino"]
+        with patch("envioftp.ui.interfaz.threading.Thread"):
+            self.app.navegar("destino", "/otra")
+        self.assertTrue(self.app.btn_ajustes.instate(["!disabled"]))
+        self.assertTrue(self.app.selectores["destino"].instate(["readonly", "!disabled"]))
+        self.assertTrue(self.app.btn_encolar.instate(["!disabled"]))
+        self.assertTrue(self.app.btn_enviar.instate(["disabled"]))
+        self.assertFalse(self.app._puede_gestionar("destino"))
+        self.assertTrue(self.app._puede_gestionar("origen"))
+
+    def test_respuesta_del_perfil_anterior_se_descarta(self):
+        with patch("envioftp.ui.interfaz.threading.Thread"):
+            self.app.navegar("origen", "/anterior")
+            anterior = self.app.consultas["origen"]
+            self.app.cfg["seleccion"]["origen"] = "destino"
+            self.app._abrir_perfil("origen")
+        actual = self.app.consultas["origen"]
+        self.app.uiq.put(("dir", "origen", anterior, "/anterior", [], []))
+        self.app.tick()
+        self.assertIs(self.app.consultas["origen"], actual)
+        self.assertFalse(self.app.cargado["origen"])
+        self.app.uiq.put(("dir", "origen", actual, "/nueva", [], []))
+        self.app.tick()
+        self.assertEqual(self.app.ruta["origen"], "/nueva")
+        self.assertNotIn("origen", self.app.consultas)
 
     def test_arrastre_multiple_a_subcarpeta(self):
         self.origen.selection_set("f:a.txt", "f:b.txt")
@@ -90,7 +118,7 @@ class PanelesTests(unittest.TestCase):
         boton = self.app.botones_gestion["destino"][2]
         self.assertFalse(boton.instate(["disabled"]))
 
-        with patch("interfaz.messagebox.askyesno", return_value=False) as confirmar, patch("interfaz.threading.Thread") as hilo:
+        with patch("envioftp.ui.interfaz.messagebox.askyesno", return_value=False) as confirmar, patch("envioftp.ui.interfaz.threading.Thread") as hilo:
             boton.invoke()
             self.assertIn("/destino", confirmar.call_args.args[1])
             self.assertIn("a.txt.mxf", confirmar.call_args.args[1])
@@ -115,7 +143,7 @@ class PanelesTests(unittest.TestCase):
         ftp = Mock()
         ftp.pwd.return_value = "/destino"
         ftp.rmd.side_effect = error_perm("550 La carpeta no está vacía")
-        with patch("interfaz.conectar", return_value=ftp) as conectar, patch.object(self.app, "log"):
+        with patch("envioftp.ftp.archivos_ftp.conectar", return_value=ftp) as conectar, patch.object(self.app, "log"):
             self.app._gestion_worker("destino", perfil, "/destino", "eliminar", ("d:entregas", "f:a.txt.mxf"), None)
         conectar.assert_called_once_with(perfil, "/destino", timeout=30)
         ftp.delete.assert_called_once_with("a.txt.mxf")
@@ -141,8 +169,8 @@ class PanelesTests(unittest.TestCase):
         perfil = {"nombre": "Pruebas"}
         ftp = Mock()
         ftp.pwd.return_value = "/origen"
-        with patch("interfaz.conectar", return_value=ftp), patch(
-            "interfaz.listar_dir", return_value=(["carpeta"], [("ocupado", 2)]),
+        with patch("envioftp.ftp.archivos_ftp.conectar", return_value=ftp), patch(
+            "envioftp.ftp.archivos_ftp.listar_dir", return_value=(["carpeta"], [("ocupado", 2)]),
         ):
             self.app._gestion_worker("origen", perfil, "/origen", "renombrar", ("d:carpeta",), "ocupado")
         ftp.rename.assert_not_called()
@@ -195,12 +223,22 @@ class PanelesTests(unittest.TestCase):
         self.assertEqual(destino, "/destino")
         self.assertTrue(enviar.call_args.kwargs["desde_cola"])
 
+    def test_quitar_desde_la_ventana_actualiza_la_cola(self):
+        self.origen.selection_set("f:a.txt", "f:b.txt")
+        self.app.encolar_seleccion()
+        ventana = ColaEnvios(self.app, self.app.cola_envios, "/destino")
+        self.addCleanup(ventana.destroy)
+        ventana.tabla.selection_set("0")
+        ventana._quitar()
+        self.assertEqual([a.nombre for a in self.app.cola_envios], ["b.txt"])
+        self.assertEqual(len(ventana.tabla.get_children()), 1)
+
     def test_cola_detecta_archivos_con_el_mismo_nombre_de_destino(self):
         for ruta in ("/primera", "/segunda"):
             self.app._llenar("origen", ruta, [], [("video", 8)])
             self.origen.selection_set("f:video")
             self.app.encolar_seleccion()
-        with patch("interfaz.messagebox.showwarning") as aviso, patch.object(self.app, "_enviar_lote") as enviar:
+        with patch("envioftp.ui.interfaz.messagebox.showwarning") as aviso, patch.object(self.app, "_enviar_lote") as enviar:
             self.app._enviar_cola("/destino")
         aviso.assert_called_once()
         enviar.assert_not_called()
@@ -214,7 +252,7 @@ class PanelesTests(unittest.TestCase):
         datos["relevo"].update(activo=True, perfil="privado", destino="Destino FTP", ruta="archivo")
         almacen.importar.return_value = datos
         dialogo = Ajustes(self.app, self.app.cfg, almacen)
-        with patch("ajustes_ui.filedialog.askopenfilename", return_value="ajustes.json"):
+        with patch("envioftp.ui.ajustes_ui.filedialog.askopenfilename", return_value="ajustes.json"):
             dialogo.importar()
 
         self.assertEqual(dialogo.envios_vars["extension"].get(), ".txt")

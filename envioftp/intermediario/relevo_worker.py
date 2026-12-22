@@ -8,13 +8,14 @@ import threading
 import time
 from contextlib import contextmanager
 
-from cliente_ftp import existe
-from configuracion import Configuracion, DATA_DIR
-from relevo import (
-    INTERVALO, SOLICITUD, abrir_cola, artefacto, leer_json, nombre_final,
-    publicar_json, ruta_relativa,
+from envioftp.ftp.cliente_ftp import existe
+from envioftp.configuracion import Configuracion, DATA_DIR
+from envioftp.ftp.copia_ftp import MotorCopiaFTP, YaExiste
+from envioftp.intermediario.relevo import (
+    INTERVALO, SOLICITUD, abrir_cola, artefacto, leer_json,
+    publicar_json,
 )
-from transferencias import Transferencia, YaExiste
+from envioftp.validacion import nombre_final, ruta_relativa
 
 
 def _borrar(ftp, nombre):
@@ -78,12 +79,12 @@ def _entregar(perfil, id_envio, solicitud, destinos, intentos, log):
                 continue
 
     ruta_destino = _ruta_real(destino, ruta)
-    trabajo = Transferencia({"reintentos": intentos}, perfil.get("ruta") or "/", ruta_destino, cancel, None, log)
+    motor = MotorCopiaFTP(intentos, cancel, log)
     monitor = threading.Thread(target=vigilar, daemon=True)
     monitor.start()
     try:
-        trabajo._copiar(
-            perfil, trabajo.src_dir, artefacto(id_envio, "datos"),
+        motor.copiar(
+            perfil, perfil.get("ruta") or "/", artefacto(id_envio, "datos"),
             destino, ruta_destino, nombre, tam, verificar_origen=True,
         )
     finally:

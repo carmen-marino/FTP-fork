@@ -35,13 +35,28 @@ El equipo de origen sube el archivo a la cola. El intermediario lo entrega al de
 
 ## Arquitectura
 
+El código se agrupa en [envioftp/](envioftp/). Los módulos compartidos y la configuración están en la raíz del paquete.
+
+| Carpeta | Responsabilidad |
+| --- | --- |
+| [ui/](envioftp/ui/) | Ventanas y controles de Tkinter |
+| [ftp/](envioftp/ftp/) | Conexiones, navegación y copia de archivos |
+| [servicios/](envioftp/servicios/) | Cola local, lotes, informes y correo |
+| [intermediario/](envioftp/intermediario/) | Protocolo de la cola remota y proceso de entrega |
+
+### Módulos
+
 - [envio_ftp.py](envio_ftp.py) arranca la aplicación o el proceso del intermediario.
-- [interfaz.py](interfaz.py) y [ajustes_ui.py](ajustes_ui.py) contienen los paneles y formularios de Tkinter.
-- [cola_ui.py](cola_ui.py) muestra los archivos pendientes y permite revisar la cola antes del envío.
-- [configuracion.py](configuracion.py) guarda los ajustes y las rutas en `%LOCALAPPDATA%\EnvioFTP`. Las contraseñas se guardan en el Administrador de credenciales de Windows.
-- [cliente_ftp.py](cliente_ftp.py) gestiona las conexiones y los listados. [transferencias.py](transferencias.py) copia los archivos y coordina los reintentos y el resultado del lote.
-- [relevo.py](relevo.py) gestiona la cola FTP y [relevo_worker.py](relevo_worker.py) ejecuta el segundo tramo.
-- [notificaciones.py](notificaciones.py) envía los mensajes por SMTP.
+- [interfaz.py](envioftp/ui/interfaz.py) y [ajustes_ui.py](envioftp/ui/ajustes_ui.py) contienen los paneles y formularios de Tkinter.
+- [cola.py](envioftp/servicios/cola.py) mantiene la cola en memoria, revisa los perfiles y detecta nombres repetidos.
+- [cola_ui.py](envioftp/ui/cola_ui.py) muestra los archivos pendientes y permite revisar la cola antes del envío.
+- [configuracion.py](envioftp/configuracion.py) guarda los ajustes y las rutas en `%LOCALAPPDATA%\EnvioFTP`. Las contraseñas se guardan en el Administrador de credenciales de Windows.
+- [cliente_ftp.py](envioftp/ftp/cliente_ftp.py) gestiona las conexiones y los listados. [archivos_ftp.py](envioftp/ftp/archivos_ftp.py) gestiona la navegación y los cambios en carpetas y archivos.
+- [copia_ftp.py](envioftp/ftp/copia_ftp.py) copia un tramo con reanudación, reintentos y cancelación. Tanto el cliente como el intermediario utilizan `MotorCopiaFTP.copiar`.
+- [transferencias.py](envioftp/servicios/transferencias.py) coordina el lote y [informes.py](envioftp/servicios/informes.py) prepara el resumen y el correo.
+- [modelos.py](envioftp/modelos.py), [validacion.py](envioftp/validacion.py) y [formatos.py](envioftp/formatos.py) reúnen los tipos compartidos, las reglas de rutas y el formato de tamaños y duraciones.
+- [relevo.py](envioftp/intermediario/relevo.py) gestiona la cola FTP y [relevo_worker.py](envioftp/intermediario/relevo_worker.py) ejecuta el segundo tramo.
+- [notificaciones.py](envioftp/servicios/notificaciones.py) envía los mensajes por SMTP.
 
 Las operaciones FTP se ejecutan en segundo plano. La interfaz recibe los resultados por una cola y actualiza la pantalla.
 

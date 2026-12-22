@@ -4,8 +4,9 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from relevo import PendienteEntrega, ruta_relativa
-from transferencias import Transferencia
+from envioftp.intermediario.relevo import PendienteEntrega
+from envioftp.validacion import ruta_relativa
+from envioftp.servicios.transferencias import Transferencia
 
 
 class RelevoTests(unittest.TestCase):
@@ -16,8 +17,8 @@ class RelevoTests(unittest.TestCase):
         cfg = {"origen": origen, "relevo": relevo, "smtp": {"activo": False}}
         mensajes = []
         trabajo = Transferencia(cfg, "/origen", "carpeta", threading.Event(), mensajes.append, lambda _: None)
-        with patch.object(trabajo, "_copiar") as copiar, patch("transferencias.solicitar") as solicitar, patch(
-            "transferencias.esperar_resultado", side_effect=PendienteEntrega("todavía pendiente"),
+        with patch.object(trabajo.motor, "copiar") as copiar, patch("envioftp.servicios.transferencias.solicitar") as solicitar, patch(
+            "envioftp.servicios.transferencias.esperar_resultado", side_effect=PendienteEntrega("todavía pendiente"),
         ):
             trabajo.ejecutar([("video", 20)])
 

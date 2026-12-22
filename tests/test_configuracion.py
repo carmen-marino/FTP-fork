@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from configuracion import Configuracion, configuracion_vacia
+from envioftp.configuracion import Configuracion, configuracion_vacia
 
 
 class CredencialesDePrueba:

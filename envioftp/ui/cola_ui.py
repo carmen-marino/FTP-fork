@@ -3,11 +3,12 @@
 import tkinter as tk
 from tkinter import ttk
 
-from transferencias import fmt_size
+from envioftp.servicios.cola import Cola
+from envioftp.formatos import fmt_size
 
 
 class ColaEnvios(tk.Toplevel):
-    def __init__(self, parent, archivos, destino):
+    def __init__(self, parent, archivos: Cola, destino):
         super().__init__(parent)
         self.title("Cola de envíos")
         self.transient(parent)
@@ -46,7 +47,7 @@ class ColaEnvios(tk.Toplevel):
     def _llenar(self):
         self.tabla.delete(*self.tabla.get_children())
         self.claves = {}
-        for indice, archivo in enumerate(self.archivos.values()):
+        for indice, archivo in enumerate(self.archivos):
             iid = str(indice)
             self.claves[iid] = archivo.clave
             self.tabla.insert(
@@ -61,7 +62,7 @@ class ColaEnvios(tk.Toplevel):
 
     def _quitar(self):
         for iid in self.tabla.selection():
-            del self.archivos[self.claves[iid]]
+            self.archivos.quitar(self.claves[iid])
         self._llenar()
 
     def _enviar(self):

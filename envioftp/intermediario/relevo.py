@@ -8,7 +8,8 @@ import time
 from contextlib import contextmanager
 from uuid import uuid4
 
-from cliente_ftp import cerrar, conectar, existe
+from envioftp.ftp.cliente_ftp import cerrar, conectar, existe
+from envioftp.validacion import nombre_final, ruta_relativa
 
 INTERVALO = 2
 LIMITE_JSON = 64 * 1024
@@ -21,26 +22,6 @@ class PendienteEntrega(Exception):
 
 def artefacto(id_envio, sufijo):
     return f"envioftp-{id_envio}.{sufijo}"
-
-
-def ruta_relativa(ruta):
-    """Normaliza una ruta relativa para enviarla al intermediario."""
-    ruta = ruta.strip()
-    if ruta in ("", "."):
-        return ""
-    if any(c in "\\:" or ord(c) < 32 for c in ruta) or any(
-        parte in ("", ".", "..") for parte in ruta.split("/")
-    ):
-        raise ValueError("Usa una ruta relativa a la carpeta del destino, sin «..» ni barra inicial.")
-    return ruta
-
-
-def nombre_final(nombre):
-    if not isinstance(nombre, str) or nombre in ("", ".", "..") or any(
-        c in "/\\:" or ord(c) < 32 for c in nombre
-    ):
-        raise ValueError("Nombre de archivo de entrega no válido.")
-    return nombre
 
 
 @contextmanager

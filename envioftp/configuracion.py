@@ -7,11 +7,11 @@ from copy import deepcopy
 from pathlib import Path
 from uuid import uuid4
 
-from relevo import ruta_relativa
+from envioftp.validacion import ruta_relativa
 
 LADOS = ("origen", "destino")
 # El JSON antiguo se busca junto al programa. Los ajustes actuales son por usuario.
-APP_DIR = Path(sys.executable if getattr(sys, "frozen", False) else __file__).resolve().parent
+APP_DIR = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parents[1]
 DATA_DIR = Path(os.environ.get("LOCALAPPDATA") or Path.home() / ".config") / "EnvioFTP"
 LOG_PATH = DATA_DIR / "envio_ftp.log"
 RUTAS_PATH = DATA_DIR / "ultimas_rutas.json"

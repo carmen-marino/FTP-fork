@@ -1,15 +1,16 @@
 """Navegador y herramienta de transferencias FTP para Windows."""
 
 import sys
-import tkinter as tk
-from tkinter import messagebox
-
-from configuracion import Configuracion
-from interfaz import App
 
 
 def main():
     """Carga los ajustes y abre la ventana principal."""
+    import tkinter as tk
+    from tkinter import messagebox
+
+    from envioftp.configuracion import Configuracion
+    from envioftp.ui.interfaz import App
+
     almacen = Configuracion()
     try:
         cfg = almacen.cargar()
@@ -26,7 +27,7 @@ def main():
 if __name__ == "__main__":
     # El mismo ejecutable puede abrir la interfaz o procesar la cola del intermediario.
     if sys.argv[1:2] == ["--procesar-cola"]:
-        from relevo_worker import main as procesar_cola
+        from envioftp.intermediario.relevo_worker import main as procesar_cola
 
         raise SystemExit(procesar_cola(sys.argv[2:]))
     main()

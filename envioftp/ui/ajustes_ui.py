@@ -8,9 +8,9 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 from uuid import uuid4
 
-from cliente_ftp import cerrar, conectar, listar_dir
-from configuracion import validar_conexion, validar_relevo, validar_smtp, validar_transferencias
-from notificaciones import enviar_correo
+from envioftp.ftp.cliente_ftp import cerrar, conectar, listar_dir
+from envioftp.configuracion import validar_conexion, validar_relevo, validar_smtp, validar_transferencias
+from envioftp.servicios.notificaciones import enviar_correo
 
 
 def _campos(panel, datos, definiciones):
